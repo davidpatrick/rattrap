@@ -771,7 +771,15 @@ def ask(frames, prompt, schema):
 
 def classify(frames, cam=None):
     """Ask the vision model whether a rodent is in view."""
-    return ask(frames, (trap_text(cam.id) if cam else "") + VISION_PROMPT, VERDICT_SCHEMA)
+    known = ""
+    if cam and time.time() - cam.caught_at < 86400:
+        # without this, anything that trips motion re-announces the body as a new sighting
+        known = (f"A rodent was caught in this view {max(1, int((time.time() - cam.caught_at) / 60))} "
+                 "minutes ago and its body may still be lying there, motionless, possibly at the "
+                 "edge of the frame. Do not count it: an animal in the same place in every frame "
+                 "is that body. Set `rodent` true only for a different, live animal; if the body "
+                 "is the only animal, `subject` is `nothing` (or whatever else moved). ")
+    return ask(frames, (trap_text(cam.id) if cam else "") + known + VISION_PROMPT, VERDICT_SCHEMA)
 
 
 # ---------------------------------------------------------------- trap watch
@@ -1428,6 +1436,11 @@ async def main():
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, lambda: asyncio.ensure_future(shutdown()))
+    for e in load_json(SIGHTINGS, []):      # a restart must not forget a catch
+        if e.get("caught"):
+            for c in cams:
+                if c.id == e["cam"]:
+                    c.caught_at = max(c.caught_at, e["t0"])
     log("cameras: " + ", ".join(f"{c.id} ({c.mac}, last {c.ip})" for c in cams))
     server = await asyncio.start_server(http, "0.0.0.0", PORT)
     loop.run_in_executor(None, build_intel)
