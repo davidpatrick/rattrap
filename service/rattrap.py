@@ -1557,6 +1557,7 @@ class Bang:
                     found = max(found or 0, rms)
                 else:
                     self.thumps += 1
+                    self.dull = max(getattr(self, "dull", 0), rms)
             self.bg += (min(rms, 4 * self.bg + 20) - self.bg) * 0.02
         return found
 
@@ -1619,6 +1620,7 @@ async def listen(cam):
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         procs.add(p)
         det = Bang(VISION.get("snap_level", 2200), sharp=VISION.get("snap_sharp", 0.08))
+        quiet_log = 0.0
         t, got = time.monotonic(), 0
         try:
             while True:
@@ -1627,6 +1629,10 @@ async def listen(cam):
                 level = det.feed(buf)
                 if level and got > 15:     # ignore the pop as the stream opens
                     on_bang(cam, level, loop)
+                elif getattr(det, "dull", 0) and time.monotonic() - quiet_log > 60 and got > 15:
+                    quiet_log = time.monotonic()
+                    log(f"{cam.id}: dull bang ignored (level {int(det.dull)}); a door, not a trap")
+                det.dull = 0
         except (asyncio.IncompleteReadError, asyncio.TimeoutError, OSError):
             pass
         finally:
