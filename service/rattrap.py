@@ -120,6 +120,152 @@ vision_client = None
 TESTING = bool(os.environ.get("RATTRAP_TEST")) or any(a.startswith("--test") or a == "--map-traps" for a in sys.argv)
 USAGE = os.path.join(APP, "vision-usage-tests.json" if TESTING else "vision-usage.json")
 ADMIN = {}
+STORAGE = {}        # retain_days, max_gb, alert_free_gb
+MISSION_CFG = {}    # max_mb
+SETTINGS_FILE = os.path.join(APP, "settings.json")   # what the admin panel changed, laid over cams.json
+
+# Everything the admin panel can change. Keys, passwords, camera addresses and model names stay
+# in cams.json on purpose: a web page should not be able to read or replace them.
+# (id, group, label, type, options, help)   types: bool | num | choice | hours
+SETTINGS = [
+    ("alerts.on", "Alerts", "Alert me about", "choice", {"choices": [["rodent", "Rodents only"], ["all", "All motion"]], "default": "rodent"},
+     "Trap alerts (caught, sprung) are always sent."),
+    ("vision.rat_cooldown", "Alerts", "Gap between rat alerts", "num", {"min": 1, "max": 120, "scale": 60, "unit": "min", "default": 600},
+     "One rat wandering about should not buzz you every minute."),
+    ("alerts.cooldown", "Alerts", "Gap between other motion alerts", "num", {"min": 1, "max": 120, "scale": 60, "unit": "min", "default": 300}, ""),
+    ("alerts.hours", "Alerts", "Only alert between", "hours", {"default": None},
+     "Off means any time. Catches are held to these hours too; the morning report is not."),
+    ("alerts.report_hour", "Alerts", "Morning report at", "num", {"min": 0, "max": 23, "unit": "h", "nullable": True, "default": 7},
+     "Hour of the day, camera time. Off sends no report."),
+    ("vision.max_usd_per_day", "AI", "Daily AI limit", "num", {"min": 0.5, "max": 25, "step": 0.5, "unit": "$", "default": 1.0},
+     "When reached, motion alerts go out without the rodent check until midnight."),
+    ("vision.boost_today", "AI", "Raise the limit for today only", "num", {"min": 0, "max": 50, "step": 0.5, "unit": "$", "nullable": True, "default": None},
+     "Back to the daily limit at midnight."),
+    ("vision.trap_watch", "AI", "Trap watch", "bool", {"default": True}, "Checks the traps whenever the still scene changes."),
+    ("vision.trap_tracking", "AI", "Trap tracking", "bool", {"default": True}, "Follows each trap through the footage after a snap or a service visit (the costly look)."),
+    ("vision.snap", "AI", "Listen for snaps", "bool", {"default": True}, ""),
+    ("storage.retain_days", "Storage", "Keep recordings for", "num", {"min": 1, "max": 365, "unit": "days", "default": 7},
+     "Older footage is deleted. Mission reports and play-by-plays are kept regardless."),
+    ("storage.max_gb", "Storage", "Recordings may use at most", "num", {"min": 1, "max": 4000, "unit": "GB", "nullable": True, "default": None},
+     "Oldest footage goes first when over. Off means only the day limit applies."),
+    ("storage.alert_free_gb", "Storage", "Warn me when the disk has less than", "num", {"min": 1, "max": 500, "unit": "GB free", "nullable": True, "default": 20},
+     "One alert a day while it stays low."),
+    ("mission.max_mb", "Storage", "Mission report size limit", "num", {"min": 20, "max": 5000, "unit": "MB", "default": 150},
+     "Catches and close calls are saved first, then as many highlight clips as fit."),
+    ("vision.snap_level", "Fine tuning", "Snap loudness needed", "num", {"min": 500, "max": 20000, "step": 100, "default": 2200}, "Higher hears less."),
+    ("vision.snap_sharp", "Fine tuning", "Snap sharpness needed", "num", {"min": 0, "max": 1, "step": 0.01, "default": 0.08},
+     "Doors score under 0.05, traps 0.17 and up."),
+    ("vision.every", "Fine tuning", "Seconds between looks at ongoing motion", "num", {"min": 10, "max": 600, "unit": "s", "default": 30}, ""),
+]
+CAM_SETTINGS = [
+    ("alerts", "Alerts", "{} alerts", "bool", {"default": True}, ""),
+    ("motion_min", "Fine tuning", "{} motion size needed", "num", {"min": 5, "max": 2000, "unit": "px", "default": None},
+     "Changed pixels (of 57,600) before it counts as motion. Higher ignores more."),
+]
+
+
+def setting_roots():
+    return {"alerts": ALERTS, "vision": VISION, "storage": STORAGE, "mission": MISSION_CFG}
+
+
+def setting_get(sid):
+    root, key = sid.split(".", 1)
+    if root == "cam":
+        cid, key = key.split(".", 1)
+        c = next((c for c in cams if c.id == cid), None)
+        return None if c is None else (c.alerts if key == "alerts" else c.mcfg.get("min"))
+    if sid == "vision.boost_today":
+        b = VISION.get("boost") or {}
+        usage_roll()
+        return b.get("usd") if b.get("day") == usage["day"] else None
+    return setting_roots()[root].get(key, next((o.get("default") for i, _, _, _, o, _ in SETTINGS if i == sid), None))
+
+
+def setting_put(sid, v):
+    root, key = sid.split(".", 1)
+    if root == "cam":
+        cid, key = key.split(".", 1)
+        c = next((c for c in cams if c.id == cid), None)
+        if c is not None and key == "alerts":
+            c.alerts = bool(v)
+        elif c is not None and v is not None:
+            c.mcfg["min"] = v
+    elif sid == "vision.boost_today":
+        usage_roll()
+        VISION["boost"] = {"day": usage["day"], "usd": v} if v else None
+    else:
+        setting_roots()[root][key] = v
+
+
+def setting_list():
+    out = []
+    rows = [(i, g, l, t, o, h) for i, g, l, t, o, h in SETTINGS]
+    for c in cams:
+        rows += [(f"cam.{c.id}.{k}", g, l.format(c.label), t, o, h) for k, g, l, t, o, h in CAM_SETTINGS]
+    for sid, group, label, typ, opt, hlp in rows:
+        v = setting_get(sid)
+        out.append(dict(opt, id=sid, group=group, label=label, type=typ, help=hlp,
+                        value=opt.get("default") if v is None and not opt.get("nullable") and typ != "hours" else v))
+    return out
+
+
+def setting_check(row, v):
+    """The value as it should be stored, or raises ValueError."""
+    typ = row["type"]
+    if typ == "bool":
+        return bool(v)
+    if typ == "choice":
+        if v not in [c[0] for c in row["choices"]]:
+            raise ValueError("not one of the choices")
+        return v
+    if typ == "hours":
+        if v is None:
+            return None
+        if not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, int) and 0 <= x <= 23 for x in v)):
+            raise ValueError("needs two hours, 0-23")
+        return v
+    if v is None:
+        if row.get("nullable"):
+            return None
+        raise ValueError("needs a number")
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        raise ValueError("needs a number")
+    v = v * row.get("scale", 1)
+    lo, hi = row["min"] * row.get("scale", 1), row["max"] * row.get("scale", 1)
+    if not lo <= v <= hi:
+        raise ValueError(f"must be between {row['min']} and {row['max']}")
+    return int(v) if float(v).is_integer() else round(v, 3)
+
+
+def settings_save(changes):
+    """Validate and apply {id: value}; remember them in settings.json. Returns error text or None."""
+    rows = {r["id"]: r for r in setting_list()}
+    clean = {}
+    for sid, v in changes.items():
+        if sid not in rows:
+            return f"unknown setting {sid}"
+        try:
+            clean[sid] = setting_check(rows[sid], v)
+        except ValueError as e:
+            return f"{rows[sid]['label']}: {e}"
+    saved = load_json(SETTINGS_FILE, {})
+    for sid, v in clean.items():
+        setting_put(sid, v)
+        saved[sid] = VISION.get("boost") if sid == "vision.boost_today" else v
+    save_json(SETTINGS_FILE, saved)
+    log("settings changed: " + ", ".join(f"{k}={v}" for k, v in clean.items()))
+    return None
+
+
+def settings_apply():
+    for sid, v in load_json(SETTINGS_FILE, {}).items():
+        try:
+            if sid == "vision.boost_today":
+                VISION["boost"] = v
+            else:
+                setting_put(sid, v)
+        except (KeyError, ValueError, AttributeError):
+            pass
 # what the vision checks have used: today (local day), since the last morning report, and a short history
 usage = {"day": None, "checks": 0, "in": 0, "out": 0, "usd": 0.0, "warned": False,
          "report_day": None, "since": {"checks": 0, "usd": 0.0}, "history": {}}
@@ -161,6 +307,10 @@ def load():
     cfg = json.load(open(CFG))
     ALERTS = cfg.get("alerts") or {}
     ADMIN = cfg.get("admin") or {}
+    STORAGE.clear()
+    STORAGE.update(cfg.get("storage") or {})
+    MISSION_CFG.clear()
+    MISSION_CFG.update(cfg.get("mission") or {})
     VISION = cfg.get("vision") or {}
     if VISION.get("api_key") and VISION.get("enabled", True):
         try:
@@ -178,6 +328,7 @@ def load():
         st = {}
     cams = [Cam(c, st.get(c["id"], {})) for c in cfg["cameras"]]
     PAUSE.update(load_json(PAUSEFILE, {}))
+    settings_apply()
     try:
         events = [e for e in json.load(open(EVENTS)) if e.get("t1")]
     except (OSError, ValueError):
@@ -1767,22 +1918,68 @@ async def motion(cam):
 
 
 # --------------------------------------------------------------------- prune
+disk_warned = ""
+
+
+def storage_state():
+    try:
+        files = [(e.stat().st_mtime, e.stat().st_size, e.path) for e in os.scandir(REC) if e.name.endswith(".mp4")]
+    except OSError:
+        files = []
+    try:
+        du = shutil.disk_usage(REC)
+    except OSError:
+        du = None
+    used = 0
+    for root, _, names in os.walk(MISSIONS):
+        used += sum(os.path.getsize(os.path.join(root, n)) for n in names)
+    return {"rec_gb": round(sum(f[1] for f in files) / 1e9, 2), "files": sorted(files),
+            "missions_gb": round(used / 1e9, 2), "free_gb": round(du.free / 1e9, 1) if du else None,
+            "disk_gb": round(du.total / 1e9, 1) if du else None,
+            "oldest": min((f[0] for f in files), default=None)}
+
+
 async def prune():
-    global events
+    global events, disk_warned
     while True:
-        cut = time.time() - RETAIN_DAYS * 86400
+        cut = time.time() - STORAGE.get("retain_days", RETAIN_DAYS) * 86400
         for d, ext in ((REC, ".mp4"), (THUMBS, ".jpg")):
             try:
                 for e in os.scandir(d):
-                    if e.name.endswith(ext) and e.stat().st_mtime < cut:
+                    if e.name.endswith(ext) and e.stat().st_mtime < cut and not e.name.startswith("latest-"):
                         os.unlink(e.path)
             except OSError:
                 pass
+        st = storage_state()
+        cap = STORAGE.get("max_gb")
+        if cap:                                    # over the size limit: oldest footage goes first
+            total, gone = sum(f[1] for f in st["files"]), 0
+            for mt, size, path in st["files"]:
+                if total <= cap * 1e9 or time.time() - mt < 900:
+                    break
+                try:
+                    os.unlink(path)
+                    total -= size
+                    gone += 1
+                    cut = max(cut, mt)
+                except OSError:
+                    pass
+            if gone:
+                log(f"storage: over {cap} GB, removed the {gone} oldest recordings")
+        low = STORAGE.get("alert_free_gb", 20)
+        day = time.strftime("%Y-%m-%d", local())
+        if low and st["free_gb"] is not None and st["free_gb"] < low and disk_warned != day and cams:
+            disk_warned = day
+            log(f"storage: only {st['free_gb']} GB free")
+            asyncio.get_running_loop().run_in_executor(None, lambda: send_alert(
+                cams[0], {"id": "latest-" + cams[0].id, "t0": time.time()}, title="RATTRAP: disk space low",
+                message=f"{st['free_gb']} GB free; recordings use {st['rec_gb']} GB. Lower the limits in the admin "
+                        "panel or free some space.", force=True))
         keep = [e for e in events if (e["t1"] or e["t0"]) >= cut]
         if len(keep) != len(events):
             events[:] = keep
             save_events()
-        await asyncio.sleep(3600)
+        await asyncio.sleep(600)
 
 
 # -------------------------------------------------------------------- status
@@ -1904,8 +2101,13 @@ def package_mission(name, outcome, preview=False):
              and (e.get("ai") or {}).get("subject") == "trap_sprung_empty" and e["ai"].get("conf") != "low"]
     tn = {t["id"]: t.get("name", "trap") for t in traps()}
 
+    budget = MISSION_CFG.get("max_mb", 150) * 1e6
+    size = lambda: sum(e.stat().st_size for e in os.scandir(d) if e.is_file())
+    full = [False]
+
     def keep(ev_id, cam_id, t, pre, secs):
-        """Strip, still and clip for one moment; returns which of them exist."""
+        """Strip, still and clip for one moment; returns which of them exist. Clips stop once the
+        report has reached its size limit."""
         got = {}
         for kind, src in (("strip", os.path.join(STRIPS, ev_id + ".jpg")), ("thumb", os.path.join(THUMBS, ev_id + ".jpg"))):
             if os.path.exists(src):
@@ -1917,8 +2119,11 @@ def package_mission(name, outcome, preview=False):
                 open(os.path.join(d, f"{ev_id}-thumb.jpg"), "wb").write(jpeg_filter(f, "scale=640:-2"))
                 got["thumb"] = True
         try:
-            if cut_clip(cam_id, t - pre, secs, os.path.join(d, ev_id + ".mp4"), segs.get(cam_id)):
-                got["clip"] = True
+            out = os.path.join(d, ev_id + ".mp4")
+            if not full[0] and not os.path.exists(out) and cut_clip(cam_id, t - pre, secs, out, segs.get(cam_id)):
+                if size() > budget:
+                    os.unlink(out)
+                    full[0] = True
         except Exception:
             pass
         for kind, fn in (("strip", f"{ev_id}-strip.jpg"), ("thumb", f"{ev_id}-thumb.jpg"), ("clip", ev_id + ".mp4")):
@@ -1930,13 +2135,15 @@ def package_mission(name, outcome, preview=False):
     close_out = [dict({"id": e["id"], "cam": e["cam"], "t": e["t0"], "trap": e["ai"].get("trap"),
                        "trap_name": tn.get(e["ai"].get("trap")), "desc": e["ai"].get("desc", "")},
                       **keep(e["id"], e["cam"], e["t0"], 15, 60)) for e in close]
-    best = sorted(visits, key=lambda e: -(e.get("active") or 0))[:10]
-    high = []
-    for e in sorted(best, key=lambda e: e["t0"]):
+    high = []      # the longest visits, best first, for as long as their clips fit (ten at least, as stills)
+    for k, e in enumerate(sorted(visits, key=lambda e: -(e.get("active") or 0))[:24]):
+        if full[0] and k >= 10:
+            break
         got = keep(e["id"], e["cam"], e["t0"], 2, min(30, int((e.get("t1") or e["t0"]) - e["t0"]) + 6))
-        if got.get("clip") or got.get("thumb"):
+        if got.get("clip") or (got.get("thumb") and k < 10):
             high.append(dict({"id": e["id"], "cam": e["cam"], "t": e["t0"], "active": e.get("active"),
                               "desc": (e.get("ai") or {}).get("desc", "")}, **got))
+    high.sort(key=lambda h: h["t"])
     maps = []
     for c in cams:
         src = os.path.join(THUMBS, f"latest-{c.id}.jpg")
@@ -1995,6 +2202,8 @@ def package_mission(name, outcome, preview=False):
            "totals": totals, "kills": kills_out, "close_calls": close_out, "highlights": high,
            "nights": [nights[k] for k in sorted(nights)], "stats": stats, "traps": traps(),
            "tracks": [{"cam": e["cam"], "track": e["track"]} for e in visits if e.get("track")][-600:], "debrief": debrief}
+    save_json(os.path.join(d, "mission.json"), out)
+    out["size_mb"] = round(size() / 1e6, 1)
     save_json(os.path.join(d, "mission.json"), out)
     entry = {"n": n, "slug": slug, "name": name, "outcome": outcome, "start": start, "end": now,
              "caught": totals["caught"], "visits": totals["visits"], "nights": totals["nights"],
@@ -2101,6 +2310,7 @@ def admin_state():
                                    if (VISION.get("boost") or {}).get("day") == usage["day"] else 0), "history": usage.get("history", {}),
                       "tests_usd": tests.get("usd", 0), "tests_day": tests.get("day")},
             "vision": bool(vision_client), "jobs": len(track_jobs), "now": time.time(),
+            "settings": setting_list(), "storage": {k: v for k, v in storage_state().items() if k != "files"},
             "missions": mission_list(), "mission": mission_now(), "notes": load_json(MISSION_NOTES, {}),
             "preview": os.path.exists(os.path.join(MISSIONS, "preview", "mission.json")),
             "pause": dict(PAUSE) if paused() else None}
@@ -2118,6 +2328,11 @@ async def admin(path, head, body, loop):
         return 400, {"error": "bad request"}
     if path == "/_admin/state":
         return 200, admin_state()
+    if path == "/_admin/settings":
+        if not isinstance(req.get("set"), dict):
+            return 400, {"error": "bad request"}
+        err = settings_save(req["set"])
+        return (400, {"error": err}) if err else (200, admin_state())
     if path == "/_admin/pause":
         m = req.get("minutes", 0)
         if not isinstance(m, (int, float)) or m < 0 or m > 60 * 24 * 60:

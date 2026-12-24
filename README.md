@@ -297,6 +297,15 @@ tries lock it for a minute.
   its size and the maker's bait and placement advice, and says which of those
   routes it used. The bait is passed to the trap watch and the daily advice,
   and recorded with each catch.
+- **Settings**, in effect as soon as they are saved and kept in
+  `settings.json`, laid over `cams.json`: what to alert about and when, the
+  morning report hour, alerts per camera; the daily AI limit and a one-day
+  raise, trap watch / tracking / snap listening on or off; how many days of
+  recordings to keep, a size limit for them (oldest goes first), a low-disk
+  warning, the size limit of a mission report (150 MB by default: catches and
+  close calls first, then as many highlight clips as fit); and a few
+  fine-tuning numbers. Keys, passwords, camera addresses and model names are
+  deliberately not editable from a web page.
 - **AI spend** today against the limit.
 
 Test runs (`RATTRAP_TEST=1`, or any `--test-*` command) are tallied in
