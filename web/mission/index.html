@@ -25,6 +25,7 @@
   @keyframes pop{from{transform:scale(.2) rotate(-12deg);opacity:0}to{transform:none;opacity:1}}
   .hero .no{font-size:11px;letter-spacing:4px;color:var(--mut);margin-top:16px}
   .hero h1{font-family:var(--pix);font-weight:normal;font-size:58px;line-height:.9;letter-spacing:5px;margin:4px 0 6px;color:#fff;text-shadow:0 0 18px var(--red)}
+  .hero h1.ttl{font-size:76px;letter-spacing:3px;line-height:.82;margin:10px 0 12px;text-transform:uppercase}.hero .no .done{color:var(--red);letter-spacing:4px}.hero.ended .no .done{color:var(--grn)}
   .hero.ended h1{text-shadow:0 0 14px var(--grn)}
   .hero .nm{font-family:var(--pix);font-size:26px;letter-spacing:2px;color:var(--amber)}
   .hero .dt{font-size:12px;letter-spacing:1.5px;color:var(--mut);margin-top:4px}
@@ -68,7 +69,7 @@
   .mlist a{display:flex;align-items:center;gap:12px;border:1px solid var(--line);background:var(--panel);padding:12px;margin-bottom:8px;text-decoration:none}
   .mlist svg{fill:var(--red);flex:none}.mlist .e svg{fill:var(--grn-dim)}.mlist b{font-family:var(--pix);font-weight:normal;font-size:24px;letter-spacing:1.5px;color:var(--grn-br);display:block;line-height:1}.mlist small{color:var(--mut);font-size:11.5px}
   .foot{margin-top:40px;text-align:center;color:var(--mut);font-size:11px;letter-spacing:1px}
-  @media(max-width:560px){.kp{grid-template-columns:repeat(3,1fr)}.hero h1{font-size:44px;letter-spacing:3px}.reel{grid-template-columns:1fr}}
+  @media(max-width:560px){.kp{grid-template-columns:repeat(3,1fr)}.hero h1{font-size:44px;letter-spacing:3px}.hero h1.ttl{font-size:60px}.reel{grid-template-columns:1fr}}
   @media print{body:before{display:none}.card video{display:none}}
 </style></head>
 <body><div class="wrap">
@@ -88,16 +89,16 @@
   function get(u){return fetch(u,{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;});}
   if(!slug){get(BASE+'index.json').then(function(L){L=L||[];
     var h='<h2>MISSIONS</h2><div class="sub">every finished campaign, newest first</div><div class="mlist">';
-    L.slice().reverse().forEach(function(m){var d=new Date(m.end*1000);h+='<a class="'+(m.outcome==='complete'?'':'e')+'" href="?m='+esc(m.slug)+'">'+skull(2.2)+'<span><b>#'+p(m.n)+' · '+esc(m.name)+'</b><small>'+d.getDate()+' '+MON[d.getMonth()]+' '+d.getFullYear()+' · '+m.caught+' caught · '+m.visits+' sightings · '+m.nights+' night'+(m.nights===1?'':'s')+'</small></span></a>';});
+    L.slice().reverse().forEach(function(m){var d=new Date(m.end*1000);h+='<a class="'+(m.outcome==='complete'?'':'e')+'" href="?m='+esc(m.slug)+'">'+skull(2.2)+'<span><b>#'+p(m.n)+' · '+esc(m.title||m.name)+'</b><small>'+(m.title?esc(m.name)+' · ':'')+d.getDate()+' '+MON[d.getMonth()]+' '+d.getFullYear()+' · '+m.caught+' caught · '+m.visits+' sightings · '+m.nights+' night'+(m.nights===1?'':'s')+'</small></span></a>';});
     out.innerHTML=h+(L.length?'':'<div class="sub">No missions completed yet.</div>')+'</div>';});return;}
   get(BASE+slug+'/mission.json').then(function(M){if(!M){out.innerHTML='<div class="sub" style="margin-top:30px">Mission not found.</div>';return;}
     var off=M.utc_offset*3600000,D=function(t){return new Date(t*1000+off);};   /* camera-local time, read with UTC getters */
     var dt=function(t){var d=D(t);return DAYS[d.getUTCDay()]+' '+d.getUTCDate()+' '+MON[d.getUTCMonth()];},hm=function(t){var d=D(t);return p(d.getUTCHours())+':'+p(d.getUTCMinutes());};
     var cam=function(id){for(var i=0;i<M.cams.length;i++)if(M.cams[i].id===id)return M.cams[i].label;return id;};
     var T=M.totals,won=M.outcome==='complete',F=BASE+slug+'/';
-    document.title='RATTRAP // '+M.name;
+    document.title='RATTRAP // '+((M.debrief&&M.debrief.title)||M.name);
     var h=(M.preview?'<div class="prev">PREVIEW · THE MISSION IS STILL RUNNING</div>':'')
-      +'<div class="hero'+(won?'':' ended')+'">'+skull(7)+'<div class="no">MISSION '+p(M.n).padStart(3,'0')+'</div><h1>'+(won?'MISSION COMPLETE':'MISSION ENDED')+'</h1><div class="nm">'+esc(M.name)+'</div>'
+      +'<div class="hero'+(won?'':' ended')+'">'+skull(7)+(M.debrief&&M.debrief.title?'<div class="no">MISSION '+p(M.n).padStart(3,'0')+' · <span class="done">'+(won?'COMPLETE':'ENDED')+'</span></div><h1 class="ttl">'+esc(M.debrief.title)+'</h1>':'<div class="no">MISSION '+p(M.n).padStart(3,'0')+'</div><h1>'+(won?'MISSION COMPLETE':'MISSION ENDED')+'</h1>')+'<div class="nm">'+esc(M.name)+'</div>'
       +'<div class="dt">'+dt(M.start)+' → '+dt(M.end)+' '+D(M.end).getUTCFullYear()+'</div>'
       +(M.debrief?'<div class="hl">'+esc(M.debrief.headline)+'</div>':'')
       +(T.caught?'<div class="tally">'+new Array(Math.min(T.caught,24)+1).join(skull(1.6))+'</div>':'')+'</div>';

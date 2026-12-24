@@ -39,7 +39,8 @@
     "every": 30,
     "max_per_day": 200,
     "rat_priority": 1,
-    "max_usd_per_day": 1.0
+    "max_usd_per_day": 1.0,
+    "boost": null
   },
   "admin": {
     "password": "CHOOSE_A_LONG_PASSWORD"

@@ -483,7 +483,7 @@
     fetch('clips/missions/index.json',{cache:'no-store'}).then(function(r){return r.ok?r.json():[];}).catch(function(){return [];}).then(function(L){var h='';
       var MON=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
       L.slice().reverse().forEach(function(m){var d=new Date(m.end*1000),won=m.outcome==='complete';
-        h+='<a class="'+(won?'':'e')+'" href="mission/?m='+esc(m.slug)+'">'+skull(2.4,won?'':'dim')+'<span><b>#'+p(m.n)+' · '+esc(m.name)+'</b><small>'+d.getDate()+' '+MON[d.getMonth()]+' '+d.getFullYear()+' · '+m.caught+' caught · '+m.visits+' sightings · '+m.nights+' night'+(m.nights===1?'':'s')+'</small></span><i>REPORT →</i></a>';});
+        h+='<a class="'+(won?'':'e')+'" href="mission/?m='+esc(m.slug)+'">'+skull(2.4,won?'':'dim')+'<span><b>#'+p(m.n)+' · '+esc(m.title||m.name)+'</b><small>'+(m.title?esc(m.name)+' · ':'')+d.getDate()+' '+MON[d.getMonth()]+' '+d.getFullYear()+' · '+m.caught+' caught · '+m.visits+' sightings · '+m.nights+' night'+(m.nights===1?'':'s')+'</small></span><i>REPORT →</i></a>';});
       $('idlelist').innerHTML=h||'<div style="color:var(--mut)">No missions on file yet.</div>';
       var k=0,v=0;L.forEach(function(m){k+=m.caught;v+=m.visits;});$('idletot').textContent=L.length+' MISSION'+(L.length===1?'':'S')+' · '+k+' CAUGHT · '+v+' SIGHTINGS';});}
   function stApply(){idleCheck();$('pausebar').style.display=ST&&ST.paused?'block':'none';$('pausebar').textContent=ST&&ST.halted?'■ HALTED · NOT RECORDING':'❚❚ MONITORING PAUSED · STILL RECORDING';

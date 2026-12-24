@@ -751,8 +751,11 @@ def vision_budget_ok():
     if paused():
         return False
     usage_roll()
-    ok = (usage["checks"] < VISION.get("max_per_day", 200)
-          and usage["usd"] < VISION.get("max_usd_per_day", 1.0))
+    cap = VISION.get("max_usd_per_day", 1.0)
+    boost = VISION.get("boost") or {}       # {"day": "YYYY-MM-DD", "usd": N}: a higher limit for one day only
+    if boost.get("day") == usage["day"]:
+        cap = max(cap, boost.get("usd", 0))
+    ok = usage["checks"] < VISION.get("max_per_day", 200) * max(1, cap / VISION.get("max_usd_per_day", 1.0)) and usage["usd"] < cap
     if not ok and not usage["warned"]:
         usage["warned"] = True
         save_usage()
@@ -978,6 +981,21 @@ def frame_at(cam_id, t, segs=None):
     return out if out[:2] == b"\xff\xd8" else None
 
 
+def scene_changed(first, last, mask=()):
+    """True if some patch of the view differs between two full frames (free: no AI involved)."""
+    try:
+        gray = [bytearray(jpeg_filter(j, f"scale={MW}:{MH}:flags=area,format=gray", ("-f", "rawvideo")))
+                for j in (first, last)]
+        for g in gray:
+            for x0, y0, x1, y1 in mask:
+                for row in range(int(y0 * MH), min(MH, int(y1 * MH + 0.999))):
+                    a, b = row * MW + int(x0 * MW), row * MW + min(MW, int(x1 * MW + 0.999))
+                    g[a:b] = bytes(b - a)
+        return centroid(gray[1], gray[0], MOTION["px"]) is not None
+    except Exception:
+        return True
+
+
 def track_window(first, last, mask=()):
     """The half-size window of the view where most changed between two full frames: (x, y) fractions."""
     try:
@@ -1087,6 +1105,9 @@ def retrack(cam, job, loop):
         got = [(t, f) for t, f in got if f]
         if len(got) < 2:
             log(f"{cam.id}: trap tracking skipped, no footage of the moment")
+            return
+        if job["mode"] == "snap" and not scene_changed(got[0][1], got[-1][1], cam.mcfg.get("mask", ())):
+            log(f"{cam.id}: snap heard but nothing in view moved; tracking skipped")
             return
         res = track_ask(cam, [f for _, f in got], [t for t, _ in got], job["mode"], job["t_ref"])
     except Exception as e:
@@ -1235,6 +1256,12 @@ def trap_review(cam, loop, changed, heard=False):
             time.sleep(2.5)       # let whatever jumped come to rest
         after, full = grab_both(cam)
         v = trap_judge(cam, before, after, full, heard, time.time())
+        if heard and v["change"] not in ("no_change", "lighting_only") and snap_log:
+            snap_log[-1][1] = True
+        if heard and v["change"] not in ("no_change", "lighting_only") and traps_for(cam.id):
+            # something did change with the snap: follow every trap through the footage (the costly look)
+            t = cam.heard_at
+            queue_track(cam, "snap", t - 3, t + 50, t_ref=t, times=[t + o for o in SNAP_OFFSETS])
         if v["change"] == "caught_rodent" and not cam.still_n:
             # a rat sitting by a trap looks like a catch in one frame: is it still there?
             time.sleep(20)
@@ -1526,13 +1553,27 @@ class Bang:
 last_bang = 0.0
 
 
+snap_log = []        # [time, did any camera's trap check see a change] for each snap acted on
+snap_mute = 0.0      # no snap-triggered checks until then: the surroundings are noisy
+
+
 def on_bang(cam, level, loop):
     """A snap was heard: look at the traps on every camera straight away."""
-    global last_bang
+    global last_bang, snap_mute
     now = time.time()
     if now - last_bang < 20:       # every camera in the space hears the same snap
         return
     last_bang = now
+    if now < snap_mute:
+        return
+    snap_log[:] = [x for x in snap_log if now - x[0] < 1800]
+    duds = [x for x in snap_log if not x[1] and now - x[0] > 60]
+    if len(duds) >= 3 and not any(x[1] for x in snap_log):
+        # daytime bangs (doors, traffic, people): three in half an hour that moved nothing
+        snap_mute = now + 1800
+        log(f"{cam.id}: noisy surroundings ({len(snap_log)} bangs, nothing moved); snap checks off for 30 min")
+        return
+    snap_log.append([now, False])
     log(f"{cam.id}: loud snap heard (level {int(level)})")
     ev = {"id": f"{cam.id}-{int(now * 1000)}", "cam": cam.id, "t0": round(now, 1), "t1": round(now + 1, 1),
           "peak": 0, "kind": "sound",
@@ -1549,8 +1590,6 @@ def on_bang(cam, level, loop):
             c.last_trap = c.heard_at = now
             if not c.service_t0:
                 loop.run_in_executor(None, trap_review, c, loop, 0, True)
-                if traps_for(c.id):
-                    queue_track(c, "snap", now - 3, now + 50, t_ref=now, times=[now + o for o in SNAP_OFFSETS])
 
 
 async def listen(cam):
@@ -1790,12 +1829,13 @@ MISSION_NOTES = os.path.join(APP, "mission-notes.json")
 DEBRIEF_SCHEMA = {
     "type": "object",
     "properties": {
+        "title": {"type": "string"},
         "headline": {"type": "string"},
         "story": {"type": "string"},
         "worked": {"type": "array", "items": {"type": "string"}},
         "differently": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["headline", "story", "worked", "differently"], "additionalProperties": False}
+    "required": ["title", "headline", "story", "worked", "differently"], "additionalProperties": False}
 
 
 def cut_clip(cam_id, t, secs, out, segs=None):
@@ -1924,7 +1964,9 @@ def package_mission(name, outcome, preview=False):
             frames = [open(os.path.join(d, f"map-{c}.jpg"), "rb").read() for c in maps[:2]]
             debrief = ask(frames, "You are writing the debrief for a finished rodent-trapping job, for the person who ran it and for "
                           "anyone doing the next one. The images are the cameras' views of the trap area. The record:\n" + facts +
-                          "\nWrite: `headline`, under 10 words, a little celebratory if something was caught; `story`, 2-3 plain "
+                          "\nWrite: `title`, a case-file nickname for this job in 2-5 words, in the spirit of a pulp detective "
+                          "story and drawn from what actually happened or where (for example 'The Back Seat Bandit'); "
+                          "`headline`, under 10 words, a little celebratory if something was caught; `story`, 2-3 plain "
                           "sentences telling what happened in order; `worked`, 2-4 short points on what worked, each grounded in "
                           "the record; `differently`, 2-4 short concrete points on what to do differently next time. Use only "
                           "what the record and images show; where bait was not recorded, say nothing about bait.",
@@ -1938,7 +1980,8 @@ def package_mission(name, outcome, preview=False):
            "tracks": [{"cam": e["cam"], "track": e["track"]} for e in visits if e.get("track")][-600:], "debrief": debrief}
     save_json(os.path.join(d, "mission.json"), out)
     entry = {"n": n, "slug": slug, "name": name, "outcome": outcome, "start": start, "end": now,
-             "caught": totals["caught"], "visits": totals["visits"], "nights": totals["nights"]}
+             "caught": totals["caught"], "visits": totals["visits"], "nights": totals["nights"],
+             "title": (debrief or {}).get("title", "")[:60]}
     if not preview:
         save_json(os.path.join(MISSIONS, "index.json"), mission_list() + [entry])
         shutil.copyfile(SIGHTINGS, os.path.join(d, "sightings.json")) if os.path.exists(SIGHTINGS) else None
@@ -2037,7 +2080,8 @@ def admin_state():
     return {"traps": traps(), "cams": [{"id": c.id, "label": c.label, "online": c.online,
                                         "servicing": bool(c.service_t0), "caught": bool(c.caught_at)} for c in cams],
             "spend": {"day": usage["day"], "usd": usage["usd"], "checks": usage["checks"],
-                      "limit": VISION.get("max_usd_per_day", 1.0), "history": usage.get("history", {}),
+                      "limit": max(VISION.get("max_usd_per_day", 1.0), (VISION.get("boost") or {}).get("usd", 0)
+                                   if (VISION.get("boost") or {}).get("day") == usage["day"] else 0), "history": usage.get("history", {}),
                       "tests_usd": tests.get("usd", 0), "tests_day": tests.get("day")},
             "vision": bool(vision_client), "jobs": len(track_jobs), "now": time.time(),
             "missions": mission_list(), "mission": mission_now(), "notes": load_json(MISSION_NOTES, {}),

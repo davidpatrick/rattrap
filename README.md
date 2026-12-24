@@ -211,13 +211,18 @@ What the first real nights taught the trap watch:
 - After a catch is reported the model is told so, and the body lying in view
   stops triggering new checks.
 
+By day the microphones hear doors, traffic and people. Three bangs in half an
+hour that moved nothing switch snap-triggered checks off for 30 minutes; the
+motion-based trap watch carries on. `vision.boost` (`{"day": "YYYY-MM-DD",
+"usd": N}`) raises the daily limit for one day only.
+
 ### Trap tracking
 
 Every trap in `traps.json` carries a `status` (armed, sprung, caught, unsure,
 missing) and its current position, and both are kept up to date from the
 footage, with no markers on the traps:
 
-- **After a snap is heard**, once the recording of that minute has been written,
+- **After a snap is heard and the quick trap check sees any change**, once the recording of that minute has been written,
   13 full-size frames from 3 s before to 50 s after are shown to a stronger
   model (`track_model`, default `claude-opus-5-5`) with the traps' last known
   boxes. It follows each trap from frame to frame, says which one fired, where
