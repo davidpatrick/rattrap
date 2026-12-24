@@ -690,7 +690,7 @@
       var row=document.createElement('div');
       if(r.kind==='m'){var e=r.e,on=!e.t1,len=((e.t1||n)-e.t0)/1000;row.className=e.rat?'evrow sightrow':'evrow motrow';var what=e.ai?'<br><span class="ai">'+esc(e.ai.desc)+'</span>':'';
         row.innerHTML='<img loading="lazy" alt="" src="clips/thumbs/'+e.id+'.jpg" onerror="this.style.visibility=\'hidden\'">'+
-          '<span class="tm">'+hms(d)+'</span><span class="mt"><b>'+(e.caught?'RAT CAUGHT':e.kind==='trap'?'TRAP CHANGE':e.rat?'RAT DETECTED':'MOTION')+'</b> · '+camLabel(e.cam)+what+'<br>'+(e.kind==='trap'?'':on?'<span class="now">● HAPPENING NOW</span>':shortDur(len)+' <span class="pk" title="how much of the frame moved"><i style="width:'+Math.min(100,e.peak*12)+'%"></i></span>')+'</span><span class="dur">▸ replay</span>';
+          '<span class="tm">'+hms(d)+'</span><span class="mt"><b>'+(e.caught?'RAT CAUGHT':e.kind==='trap'?(e.ai&&e.ai.subject==='trap_sprung_empty'?'TRAP SPRUNG':'TRAP CHANGE'):e.rat?'RAT DETECTED':'MOTION')+'</b> · '+camLabel(e.cam)+what+'<br>'+(e.kind==='trap'?'':on?'<span class="now">● HAPPENING NOW</span>':shortDur(len)+' <span class="pk" title="how much of the frame moved"><i style="width:'+Math.min(100,e.peak*12)+'%"></i></span>')+'</span><span class="dur">▸ replay</span>';
         row.onclick=function(){if(on){goTab('live');selectCam(e.cam);}else jump(e.cam,e.t0);};}
       box.appendChild(row);shown++;});
     if(rows.length>shown){var more=document.createElement('div');more.className='evempty';more.textContent='showing the newest '+shown+' of '+rows.length+' events';box.appendChild(more);}}
@@ -734,7 +734,7 @@
     (IN&&IN.traps||[]).forEach(function(t){var b=t.views[inCam];if(!b)return;
       h+='<div class="trapbox'+(caughtAt[t.id]?' hit':'')+'" style="left:'+b[0]*100+'%;top:'+b[1]*100+'%;width:'+(b[2]-b[0])*100+'%;height:'+(b[3]-b[1])*100+'%"><b>'+esc(t.id)+'</b></div>';});
     var en=st&&st.entries&&st.entries[inCam];
-    if(en){[['in','IN'],['out','OUT']].forEach(function(k){(en[k[0]]||[]).forEach(function(c){h+='<div class="inpt" style="left:'+c.x*100+'%;top:'+c.y*100+'%"><span>'+k[1]+' ×'+c.n+'</span></div>';});});}
+    if(en){[['in','IN'],['out','OUT']].forEach(function(k){(en[k[0]]||[]).forEach(function(c){h+='<div class="inpt" style="left:'+c.x*100+'%;top:'+c.y*100+'%"><span'+(k[0]==='out'?' style="top:8px"':' style="top:-15px"')+'>'+k[1]+' ×'+c.n+'</span></div>';});});}
     ov.innerHTML=h;
     var none=$('innone');none.style.display=tracks.length?'none':'flex';
     none.textContent=!IN?'INTEL NOT AVAILABLE YET':(IN.traps&&IN.traps.length?'NO RODENT VISITS ON THIS CAMERA YET':'NO TRAPS MAPPED YET');

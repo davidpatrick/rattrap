@@ -21,9 +21,11 @@ as sightings and alerted as such.
 Host networking (needs the host ARP table and go2rtc on 127.0.0.1). Stdlib + ffmpeg;
 the vision check also needs the `anthropic` package.
 """
+import array
 import asyncio
 import base64
 import json
+import math
 import os
 import re
 import sys
@@ -327,12 +329,32 @@ async def record(cam):
         p = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
         procs.add(p)
+        guard = asyncio.ensure_future(unstick(cam, p))
         err = (await p.stderr.read())[-300:].decode("utf8", "replace").strip()
         await p.wait()
+        guard.cancel()
         procs.discard(p)
         if time.monotonic() - t > 60 or cam.online:
             log(f"{cam.id}: recorder exited ({p.returncode}) {err.splitlines()[-1] if err else ''}")
         await asyncio.sleep(8)
+
+
+async def unstick(cam, p):
+    """A recorder can stay alive yet stop writing (seen after the camera's stream reconnected
+    with broken timestamps: an hour of video piled up in memory). Restart it when the newest
+    file stops growing."""
+    await asyncio.sleep(90)
+    stale = 0
+    while p.returncode is None:
+        stale = 0 if recording(cam) or not cam.online else stale + 1
+        if stale >= 3:
+            log(f"{cam.id}: recorder stalled, restarting it")
+            try:
+                p.terminate()      # lets ffmpeg finish the file it has
+            except ProcessLookupError:
+                pass
+            return
+        await asyncio.sleep(20)
 
 
 def recording(cam):
@@ -453,15 +475,30 @@ def trap_text(cam_id):
     return ("Traps in this view (pixel boxes on these %dx%d frames): " % (FW, FH) + "; ".join(out) + ". ") if out else ""
 
 
+CELL = 20    # the frame is split into 20-pixel cells to find where movement is densest
+
+
 def centroid(cur, prev, px):
-    """Where in the frame the movement is: the centre of the changed pixels, as 0-1 fractions."""
-    sx = sy = k = 0
+    """Where in the frame the movement is, as 0-1 fractions: the centre of the densest patch
+    of changed pixels. (The centre of every changed pixel wanders with sensor noise; on real
+    visits it put the rat in the middle of the floor while it ran along the seat top.)"""
+    gw, gh = MW // CELL, MH // CELL
+    cells = [0] * (gw * gh)
+    pts = []
     for i, (a, b) in enumerate(zip(cur, prev)):
         if a - b > px or b - a > px:
-            sx += i % MW
-            sy += i // MW
-            k += 1
-    return (round(sx / k / MW, 3), round(sy / k / MH, 3)) if k else None
+            x, y = i % MW, i // MW
+            cells[min(gh - 1, y // CELL) * gw + x // CELL] += 1
+            pts.append((x, y))
+    if not pts:
+        return None
+    best = max(range(len(cells)), key=cells.__getitem__)
+    if cells[best] < 6:
+        return None
+    bx, by = (best % gw) * CELL + CELL / 2, (best // gw) * CELL + CELL / 2
+    near = [(x, y) for x, y in pts if abs(x - bx) <= CELL * 1.5 and abs(y - by) <= CELL * 1.5]
+    return (round(sum(x for x, _ in near) / len(near) / MW, 3),
+            round(sum(y for _, y in near) / len(near) / MH, 3))
 
 
 def archive(ev):
@@ -516,7 +553,7 @@ def intel_stats(arch, since):
             d = min((box_dist(p[1:], box) for p in e.get("track", [])), default=None)
             if d is not None and (closest is None or d / long_side < closest):
                 closest = d / long_side
-            if hit or (d is not None and d <= long_side / 2):   # within half a trap length
+            if hit or (d is not None and d <= min(long_side / 2, 1.5)):   # within half a trap length, at most a tenth of the view
                 passes += 1
             touched += 1 if hit else 0
         caught = sum(1 for e in changes if e.get("caught") and e.get("ai", {}).get("trap") == t["id"])
@@ -668,7 +705,8 @@ TRAP_SCHEMA = {
     "type": "object",
     "properties": {
         "change": {"type": "string", "enum": ["caught_rodent", "trap_sprung_empty", "bait_changed",
-                                              "trap_moved", "object_moved", "lighting_only", "no_change"]},
+                                              "trap_moved", "object_moved", "animal_present",
+                                              "lighting_only", "no_change"]},
         "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
         "trap": {"type": "string"},
         "description": {"type": "string"},
@@ -680,12 +718,17 @@ TRAP_PROMPT = (
     "Two frames from the same fixed security camera watching rodent traps: the first is the "
     "scene BEFORE, the second is the scene NOW. Nothing is moving in either. Compare the traps "
     "closely. `caught_rodent`: a rat or mouse is now held in or under a trap, or shut inside a "
-    "cage trap. `trap_sprung_empty`: a snap trap's bar has fired or a cage door has closed, with "
-    "no animal. `bait_changed`: bait is gone or moved. `trap_moved`: a trap has shifted or tipped. "
+    "cage trap. `trap_sprung_empty`: a snap trap has fired (its bar or jaw is closed, or the trap "
+    "has jumped, flipped or been thrown out of place, often knocking its neighbours) or a cage "
+    "door has closed, with no animal held. `bait_changed`: bait is gone or moved. `trap_moved`: a "
+    "trap has shifted or tipped without firing. `animal_present`: a live, free rat or mouse is in "
+    "view, even right beside or on a trap; that is not a catch. "
     "`object_moved`: something else changed. `lighting_only`: only brightness, exposure, noise or "
     "the on-screen clock differ. `no_change`: the scenes match. Report a catch only if you can see "
     "the animal. `trap`: the letter of the trap involved, or `none`. `description`: under 20 "
     "words, which trap and what changed.")
+TRAP_HEARD = ("A loud snap was heard in this space a few seconds before the second frame, so a "
+              "trap has probably just fired: look for it. ")
 TRAP_TITLES = {"caught_rodent": "CAUGHT on {}", "trap_sprung_empty": "Trap sprung on {}"}
 
 
@@ -696,23 +739,40 @@ def refresh_ref(cam):
         pass
 
 
-def trap_review(cam, loop, changed):
-    """Worker thread: the still scene differs from the last reference; ask what changed."""
+def trap_review(cam, loop, changed, heard=False):
+    """Worker thread: the still scene differs from the last reference, or a snap was heard;
+    ask what changed."""
     before = cam.ref_jpg
+    prompt = trap_text(cam.id) + (TRAP_HEARD if heard else "") + TRAP_PROMPT
     try:
+        if heard:
+            time.sleep(2.5)       # let whatever jumped come to rest
         after = grab_frame(cam)
-        v = ask([before, after], trap_text(cam.id) + TRAP_PROMPT, TRAP_SCHEMA)
+        v = ask([before, after], prompt, TRAP_SCHEMA)
+        if v["change"] == "caught_rodent":
+            # a rat sitting by a trap looks like a catch in one frame: is it still there, held?
+            time.sleep(20)
+            after = grab_frame(cam)
+            v2 = ask([before, after], trap_text(cam.id) + "The second frame was taken 20 seconds "
+                     "after a possible catch; a caught animal is still held in the same trap. "
+                     + TRAP_PROMPT, TRAP_SCHEMA)
+            if v2["change"] != "caught_rodent":
+                log(f"{cam.id}: possible catch not confirmed 20 s later ({v2['change']})")
+                v = v2
     except Exception as e:
         log(f"{cam.id}: trap check failed: {str(e)[:200]}")
         return
+    why = "snap heard" if heard else f"{changed} px changed"
+    log(f"{cam.id}: trap check ({why}): {v['change']} ({v['confidence']}) {v['description'][:90]}")
+    if v["change"] == "animal_present":
+        return                    # keep the earlier reference; the rodent check covers the visit
     cam.ref_jpg = after
-    log(f"{cam.id}: trap check ({changed} px changed): {v['change']} ({v['confidence']}) {v['description'][:90]}")
     if v["change"] in ("no_change", "lighting_only") or v["confidence"] == "low" and v["change"] == "object_moved":
         return
     now = time.time()
     caught = v["change"] == "caught_rodent" and v["confidence"] != "low"
     ev = {"id": f"{cam.id}-{int(now * 1000)}", "cam": cam.id, "t0": round(now, 1), "t1": round(now + 1, 1),
-          "peak": 0, "kind": "trap",
+          "peak": 0, "kind": "trap", **({"heard": True} if heard else {}),
           "ai": {"subject": v["change"], "rodent": caught, "conf": v["confidence"], "desc": v["description"][:160],
                  "trap": v["trap"] if v["trap"] in {t["id"] for t in traps_for(cam.id)} else None}}
     if caught:
@@ -916,7 +976,7 @@ def review(cam, ev, loop):
         archive(ev)
     log(f"{cam.id}: vision: {verdict['subject']} ({verdict['confidence']}) {verdict['description'][:80]}")
     if rat:
-        if cam.alerts and alert_hours_ok(now) and now - cam.last_rat_alert >= VISION.get("rat_cooldown", 60):
+        if cam.alerts and alert_hours_ok(now) and now - cam.last_rat_alert >= VISION.get("rat_cooldown", 600):
             cam.last_rat_alert = cam.last_alert = now
             send_alert(cam, ev, title=f"RAT on {cam.label}", message=verdict["description"][:160],
                        priority=VISION.get("rat_priority", 1))
@@ -924,6 +984,89 @@ def review(cam, ev, loop):
           and alert_due(cam, now)):
         cam.last_alert = now
         send_alert(cam, ev, message=f"Motion on {cam.label}: {verdict['description'][:160]}")
+
+
+class Bang:
+    """Finds a sharp, loud sound (a snap trap firing) in 8 kHz 16-bit mono audio.
+    Measured on a real snap: 20 ms loudness about 14,000 against a background of 8, where
+    rats moving about reached 700-5,000."""
+    WIN = 160                      # 20 ms
+
+    def __init__(self, floor=3000, ratio=30):
+        self.floor, self.ratio, self.bg, self.rest = floor, ratio, 20.0, b""
+
+    def feed(self, buf):
+        """Returns the loudness of a bang in this buffer, or None."""
+        a = array.array("h")
+        buf = self.rest + buf
+        cut = len(buf) - len(buf) % (2 * self.WIN)
+        a.frombytes(buf[:cut])
+        self.rest = buf[cut:]
+        found = None
+        for i in range(0, len(a), self.WIN):
+            rms = math.sqrt(sum(x * x for x in a[i:i + self.WIN]) / self.WIN)
+            if rms >= self.floor and rms >= self.ratio * self.bg:
+                found = max(found or 0, rms)
+            self.bg += (min(rms, 4 * self.bg + 20) - self.bg) * 0.02
+        return found
+
+
+last_bang = 0.0
+
+
+def on_bang(cam, level, loop):
+    """A snap was heard: look at the traps on every camera straight away."""
+    global last_bang
+    now = time.time()
+    if now - last_bang < 20:       # every camera in the space hears the same snap
+        return
+    last_bang = now
+    log(f"{cam.id}: loud snap heard (level {int(level)})")
+    if not vision_client or not VISION.get("trap_watch", True) or not vision_budget_ok():
+        return
+    mapped = traps()
+    for c in cams:
+        if c.online and c.ref_jpg is not None and (not mapped or traps_for(c.id)):
+            c.last_trap = now
+            loop.run_in_executor(None, trap_review, c, loop, 0, True)
+
+
+async def listen(cam):
+    """Listen to the camera's microphone for a trap firing."""
+    src = f"{RTSP_LOCAL}/{cam.id}_sub" if cam.sub else f"{RTSP_LOCAL}/{cam.id}"
+    args = ["ffmpeg", "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", src,
+            "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"]
+    loop = asyncio.get_running_loop()
+    fails = 0
+    while True:
+        if not cam.online or not vision_client or VISION.get("snap", True) is False:
+            await asyncio.sleep(10)
+            continue
+        p = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        procs.add(p)
+        det = Bang(VISION.get("snap_level", 3000))
+        t, got = time.monotonic(), 0
+        try:
+            while True:
+                buf = await asyncio.wait_for(p.stdout.readexactly(3200), 30)   # 0.2 s
+                got += 1
+                level = det.feed(buf)
+                if level and got > 15:     # ignore the pop as the stream opens
+                    on_bang(cam, level, loop)
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError, OSError):
+            pass
+        finally:
+            procs.discard(p)
+            try:
+                p.kill()
+            except ProcessLookupError:
+                pass
+            await p.wait()
+        fails = 0 if time.monotonic() - t > 120 else fails + 1
+        if fails == 5:
+            log(f"{cam.id}: no sound from this camera; snap listening is idle for it")
+        await asyncio.sleep(8 if fails < 5 else 300)
 
 
 async def poster(cam):
@@ -1162,7 +1305,7 @@ async def main():
     loop.run_in_executor(None, build_intel)
     tasks = [server.serve_forever(), prune(), save_visitors(), reporter()]
     for c in cams:
-        tasks += [watch(c), record(c), motion(c), poster(c)]
+        tasks += [watch(c), record(c), motion(c), poster(c), listen(c)]
     async with server:
         await asyncio.gather(*tasks)
 

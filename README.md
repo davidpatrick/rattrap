@@ -173,7 +173,7 @@ with a real rodent in it — so it shows which models stay quiet on an empty
 trap, not how reliably any of them spots a rat. Run `--test-vision` against
 your own cameras before trusting it. Set `"model"` to change it.
 
-`rat_cooldown` (60 s) spaces out rodent alerts; `rat_priority` (default 1, high)
+`rat_cooldown` (600 s) spaces out rodent alerts; `rat_priority` (default 1, high)
 sets their Pushover priority. Test with:
 
 ```bash
@@ -182,6 +182,23 @@ docker compose exec rattrap python /opt/rattrap/rattrap.py --test-vision
 
 Frames leave your network for this check; leave the block out to keep
 everything local.
+
+### Snap listening
+
+A snap trap firing is the loudest thing in the room. The service listens to each
+camera's microphone (free, computed locally) and, on a sharp loud bang, compares
+the traps before and after on every camera within about three seconds instead of
+waiting for the next still-scene check. The comparison is told a snap was heard.
+
+Measured on a real snap two metres from the camera: 20 ms loudness of about
+14,000 (16-bit scale) against a background of 8, while rodents moving about
+reached 700 to 5,000. The trigger is `snap_level` (3000) and at least 30 times
+the background, so a few other bangs a night also trigger a look; the vision
+check dismisses those for about a cent each. `"snap": false` turns it off.
+
+Two things the first real night taught the trap watch: a live rat sitting next to
+a trap is reported as `animal_present`, not a catch, and a reported catch is
+looked at again 20 seconds later before any alert goes out.
 
 ### INTEL: where they go and which traps work
 
@@ -215,7 +232,7 @@ With the rodent check on, the service also studies the visits:
   vision call reads the week's data and suggests up to three changes; they
   appear in the morning report and on the tab.
 
-Tracks follow "where pixels changed", so two animals at once blur into one
+Tracks follow the densest patch of changed pixels in each frame, so two animals at once blur into one
 track, and distances are approximate, more so on a wide-angle overhead camera.
 
 ### Morning report
@@ -240,6 +257,10 @@ cost. Preview it with `docker compose exec rattrap python /opt/rattrap/rattrap.p
   way.
 
 ## Notes and limits
+
+- A recorder that stops writing while its process stays alive (seen when a
+  camera's stream reconnected with broken timestamps) is restarted after about a
+  minute and a half.
 
 - Motion detection is frame differencing. It cannot tell a rat from a person or
   a lamp switching on; the snapshot tells you what moved. Tune `px` / `min` /
