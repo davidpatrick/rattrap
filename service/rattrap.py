@@ -24,6 +24,7 @@ the vision check also needs the `anthropic` package.
 import array
 import asyncio
 import base64
+import calendar
 import json
 import math
 import os
@@ -100,6 +101,8 @@ class Cam:
         self.heard_at = 0.0                 # when a snap was last heard
         self.still_n, self.still_since = 0, 0.0   # still-scene checks in a row that found an animal
         self.caught_at = 0.0                # when a catch was last reported here
+        self.service_t0 = 0.0               # a person is at the traps since then (0 = no)
+        self.service_seen = 0.0             # ...and was last seen then
 
 
 cams = []
@@ -492,8 +495,9 @@ def trap_text(cam_id):
     out = []
     for t in traps_for(cam_id):
         x0, y0, x1, y1 = t["views"][cam_id]
-        out.append(f"{t['id']}: {t.get('name', 'trap')} at x {int(x0 * FW)}-{int(x1 * FW)}, "
-                   f"y {int(y0 * FH)}-{int(y1 * FH)}")
+        out.append(f"{t['id']}: {t.get('name', 'trap')}"
+                   + (f" ({t['status']})" if t.get("status") else "")
+                   + f" at x {int(x0 * FW)}-{int(x1 * FW)}, y {int(y0 * FH)}-{int(y1 * FH)}")
     return ("Traps in this view (pixel boxes on these %dx%d frames): " % (FW, FH) + "; ".join(out) + ". ") if out else ""
 
 
@@ -580,7 +584,8 @@ def intel_stats(arch, since):
             touched += 1 if hit else 0
         caught = sum(1 for e in changes if e.get("caught") and e.get("ai", {}).get("trap") == t["id"])
         bait = sum(1 for e in changes if e.get("ai", {}).get("subject") == "bait_changed" and e["ai"].get("trap") == t["id"])
-        sprung = sum(1 for e in changes if e.get("ai", {}).get("subject") == "trap_sprung_empty" and e["ai"].get("trap") == t["id"])
+        sprung = sum(1 for e in changes if e.get("ai", {}).get("subject") == "trap_sprung_empty"
+                     and e["ai"].get("conf") != "low" and e["ai"].get("trap") == t["id"])
         cm = t.get("cm") or TRAP_CM.get(t.get("type"))
         if caught:
             res, tone = f"{caught} CAUGHT", "ok"
@@ -599,6 +604,7 @@ def intel_stats(arch, since):
         else:
             res, tone = "no data yet", "mut"
         st["traps"].append({"id": t["id"], "name": t.get("name", "trap"), "cams": sorted(t["views"]),
+                            "status": t.get("status"), "since": t.get("since"),
                             "passes": passes, "touched": touched,
                             "closest_cm": None if closest is None or not cm else int(round(closest * cm / 5.0) * 5),
                             "result": res, "tone": tone})
@@ -742,19 +748,19 @@ def closeup(before, after, full, mask=()):
         return None
 
 
-def ask(frames, prompt, schema):
+def ask(frames, prompt, schema, model=None, effort=None):
     """One vision call: frames + question -> dict matching schema. Counts what it used."""
     content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                             "data": base64.standard_b64encode(f).decode()}}
                for f in frames]
     content.append({"type": "text", "text": prompt})
-    model = VISION.get("model", "claude-sonnet-5-5")
+    model = model or VISION.get("model", "claude-sonnet-5-5")
     r = vision_client.messages.create(
         model=model, max_tokens=4000,
-        output_config={"effort": VISION.get("effort", "low"),
+        output_config={"effort": effort or VISION.get("effort", "low"),
                        "format": {"type": "json_schema", "schema": schema}},
         messages=[{"role": "user", "content": content}])
-    pin, pout = VISION.get("price") or PRICES.get(model, PRICES["claude-sonnet-5-5"])
+    pin, pout = PRICES.get(model) or VISION.get("price") or PRICES["claude-sonnet-5-5"]
     cost = (r.usage.input_tokens * pin + r.usage.output_tokens * pout) / 1e6
     usage_roll()
     usage["checks"] += 1
@@ -846,6 +852,265 @@ def trap_judge(cam, before, after, full, heard, now):
     return ask(frames, trap_text(cam.id) + trap_context(cam, now, heard) + TRAP_PROMPT, TRAP_SCHEMA)
 
 
+# --------------------------------------------------------------- trap tracker
+# Each trap is followed through the recorded footage, frame by frame, whenever something
+# happens to it: which one fired, where each ended up, and what state it is in.
+TRACK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "traps": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"}, "in_view": {"type": "boolean"},
+                "x0": {"type": "integer"}, "y0": {"type": "integer"},
+                "x1": {"type": "integer"}, "y1": {"type": "integer"},
+                "status": {"type": "string", "enum": ["armed", "sprung", "caught", "unsure"]},
+                "moved": {"type": "boolean"}, "fired": {"type": "boolean"}, "note": {"type": "string"}},
+            "required": ["id", "in_view", "x0", "y0", "x1", "y1", "status", "moved", "fired", "note"],
+            "additionalProperties": False}},
+        "new_traps": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "type": {"type": "string", "enum": ["snap", "cage", "tube", "bait_station", "glue", "other"]},
+                "x0": {"type": "integer"}, "y0": {"type": "integer"},
+                "x1": {"type": "integer"}, "y1": {"type": "integer"},
+                "status": {"type": "string", "enum": ["armed", "sprung", "caught", "unsure"]}},
+            "required": ["name", "type", "x0", "y0", "x1", "y1", "status"], "additionalProperties": False}},
+        "summary": {"type": "string"}},
+    "required": ["traps", "new_traps", "summary"], "additionalProperties": False}
+SNAP_OFFSETS = (-3, -1, 0, 0.5, 1, 2, 3.5, 6, 10, 16, 24, 36, 50)
+track_jobs = []     # {"cam", "t0", "t1", "mode": "snap" | "service", "times": [...]}
+
+
+def footage(cam_id):
+    """This camera's recorded segments as (start, last write, path), oldest first."""
+    out = []
+    try:
+        for e in os.scandir(REC):
+            m = re.match(re.escape(cam_id) + r"-(\d{8}-\d{6})\.mp4$", e.name)
+            if m:
+                out.append((calendar.timegm(time.strptime(m.group(1), "%Y%m%d-%H%M%S")),
+                            e.stat().st_mtime, e.path))
+    except OSError:
+        pass
+    return sorted(out)
+
+
+def footage_ready(cam_id, t):
+    """True once the segment holding moment t is closed (an open MP4 cannot be read)."""
+    segs = footage(cam_id)
+    later = [s for s in segs if s[0] > t]
+    return bool(later) or (bool(segs) and time.time() - segs[-1][1] > 60)
+
+
+def frame_at(cam_id, t, segs=None):
+    """The full-size recorded frame nearest moment t, as JPEG, or None."""
+    segs = [s for s in (segs or footage(cam_id)) if s[0] <= t]
+    if not segs:
+        return None
+    start, end, path = segs[-1]
+    out = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "fatal", "-ss", f"{max(0, min(t, end - 0.5) - start):.2f}",
+                          "-i", path, "-frames:v", "1", "-q:v", "3", "-f", "mjpeg", "-"],
+                         capture_output=True, timeout=60).stdout
+    return out if out[:2] == b"\xff\xd8" else None
+
+
+def track_window(first, last, mask=()):
+    """The half-size window of the view where most changed between two full frames: (x, y) fractions."""
+    try:
+        gray = [bytearray(jpeg_filter(j, f"scale={MW}:{MH}:flags=area,format=gray", ("-f", "rawvideo")))
+                for j in (first, last)]
+        for g in gray:
+            for x0, y0, x1, y1 in mask:
+                for row in range(int(y0 * MH), min(MH, int(y1 * MH + 0.999))):
+                    a, b = row * MW + int(x0 * MW), row * MW + min(MW, int(x1 * MW + 0.999))
+                    g[a:b] = bytes(b - a)
+        pos = centroid(gray[1], gray[0], MOTION["px"]) or (0.5, 0.5)
+    except Exception:
+        pos = (0.5, 0.5)
+    return min(0.5, max(0.0, pos[0] - 0.25)), min(0.5, max(0.0, pos[1] - 0.25))
+
+
+def track_ask(cam, fulls, times, mode, t_ref):
+    """Follow the traps through full-size frames. Returns the model's answer."""
+    known = traps_for(cam.id)
+    small = [jpeg_filter(f, f"scale={FW}:-2") for f in (fulls[0], fulls[-1])]
+    x, y = track_window(fulls[0], fulls[-1], cam.mcfg.get("mask", ()))
+    crops = [jpeg_filter(f, f"crop=iw/2:ih/2:iw*{x:.3f}:ih*{y:.3f}") for f in fulls]
+    lst = "; ".join(
+        f"{t['id']}: {t.get('name', 'trap')} ({t.get('type', 'trap')}, was {t.get('status', 'armed')}) at "
+        f"x {int(b[0] * FW)}-{int(b[2] * FW)}, y {int(b[1] * FH)}-{int(b[3] * FH)}"
+        for t in known for b in [t["views"][cam.id]]) or "none recorded yet"
+    when = ", ".join(f"{t - t_ref:+g}s" for t in times)
+    if mode == "snap":
+        what = (f"relative to the moment a loud snap was heard. Work out which trap actually `fired` (its jaw, "
+                "bar or door went from open to shut: compare its shape before and after in the enlarged images; "
+                "the trap the animal was touching at the moment of the snap is the likeliest) as distinct from "
+                "traps that were merely knocked. A trap that neither moved nor fired keeps the status it had. ")
+    else:
+        what = ("relative to the first. A person has been servicing the traps: they may have reset, re-baited, "
+                "moved, added or removed any of them, and removed a caught animal. Judge every trap's `status` "
+                "afresh from the last images; `fired` is false unless you see one go off. ")
+    prompt = (
+        f"A fixed camera watches rodent traps. Image 1 is the whole view BEFORE and image 2 the whole view AFTER "
+        f"(both {FW}x{FH}). The next {len(crops)} images are the same enlarged part of the view (x {int(x * FW)}-"
+        f"{int((x + .5) * FW)}, y {int(y * FH)}-{int((y + .5) * FH)} of the whole view, at double size), in time "
+        f"order, at {when} {what}"
+        f"The traps, with their pixel boxes in image 1: {lst}. "
+        "Follow every trap from image to image. A trap that fires can jump, flip or be thrown and knock its "
+        "neighbours; an animal caught in one can drag it; a person can pick traps up. Decide which trap is which "
+        "by following each one through the images, never by where it ends up or which listed position is nearest. "
+        "For each listed trap give: its tight box in image 2 (absolute pixels on the whole view; zeros if it has "
+        "left the picture, with `in_view` false), whether it `moved`, whether it `fired`, and its `status` in the "
+        "last image: `armed` (set and ready), `sprung` (fired or shut, holding nothing), `caught` (an animal is "
+        "held in it or lying at it, even partly out of frame), `unsure` if you cannot tell. `note`: under 12 "
+        "words on what happened to it. `new_traps`: any trap in image 2 that is not on the list. `summary`: one "
+        "sentence on what happened overall.")
+    return ask(small + crops, prompt, TRACK_SCHEMA,
+               model=VISION.get("track_model", "claude-opus-5-5"), effort=VISION.get("track_effort", "low"))
+
+
+def track_apply(cam, res, mode, now):
+    """Fold the tracker's answer into traps.json. Returns (fired ids, lines for the log)."""
+    data = load_json(TRAPS, {"traps": []})
+    by = {t["id"]: t for t in data.get("traps", [])}
+    fired, lines = [], []
+    frac = lambda r: [round(max(0, min(1, v)), 3) for v in (r["x0"] / FW, r["y0"] / FH, r["x1"] / FW, r["y1"] / FH)]
+    for r in res["traps"]:
+        t = by.get(r["id"])
+        if not t or cam.id not in t.get("views", {}) and not t.get("gone", {}).get(cam.id):
+            continue
+        old = t.get("status", "armed")
+        ok_box = r["in_view"] and r["x1"] - r["x0"] > 8 and r["y1"] - r["y0"] > 8
+        if mode == "snap":
+            new = ("caught" if r["status"] == "caught" else "sprung") if r["fired"] else \
+                  ("caught" if r["status"] == "caught" and old != "caught" else old)
+            changed_place = r["moved"] or r["fired"]
+        else:
+            new, changed_place = r["status"], True
+        if r["fired"]:
+            fired.append(r["id"])
+        if changed_place:
+            if ok_box:
+                t.setdefault("views", {})[cam.id] = frac(r)
+                t.get("gone", {}).pop(cam.id, None)
+            elif not r["in_view"] and cam.id in t.get("views", {}):
+                t.setdefault("gone", {})[cam.id] = t["views"].pop(cam.id)   # keep where it was last seen
+        if not t.get("views"):
+            new = "missing"
+        if new != old or "status" not in t:
+            t["status"], t["since"] = new, round(now, 1)
+            lines.append(f"{t['id']} {old} -> {new}")
+        t["note"] = r["note"][:80]
+    if res["new_traps"] and mode != "snap":
+        used = set(by)
+        for r in res["new_traps"]:
+            if r["x1"] - r["x0"] <= 8 or r["y1"] - r["y0"] <= 8:
+                continue
+            letter = next(chr(c) for c in range(65, 91) if chr(c) not in used)
+            used.add(letter)
+            data["traps"].append({"id": letter, "name": r["name"][:40], "type": r["type"],
+                                  "views": {cam.id: frac(r)}, "status": r["status"], "since": round(now, 1)})
+            lines.append(f"{letter} new ({r['status']})")
+    save_json(TRAPS, data)
+    return fired, lines
+
+
+def retrack(cam, job, loop):
+    """Worker thread: follow the traps through the recorded footage of one disturbance."""
+    try:
+        segs = footage(cam.id)
+        got = [(t, frame_at(cam.id, t, segs)) for t in job["times"]]
+        got = [(t, f) for t, f in got if f]
+        if len(got) < 2:
+            log(f"{cam.id}: trap tracking skipped, no footage of the moment")
+            return
+        res = track_ask(cam, [f for _, f in got], [t for t, _ in got], job["mode"], job["t_ref"])
+    except Exception as e:
+        log(f"{cam.id}: trap tracking failed: {str(e)[:200]}")
+        return
+    now = time.time()
+    fired, lines = track_apply(cam, res, job["mode"], job["t1"])
+    log(f"{cam.id}: traps tracked ({job['mode']}): {res['summary'][:140]}" + (f" [{'; '.join(lines)}]" if lines else ""))
+    here = traps_for(cam.id)
+    holding = [t for t in here if t.get("status") == "caught"]
+    if job["mode"] == "snap" and fired:
+        # name the trap on the event the trap watch logged at the time
+        for e in events:
+            if e["cam"] == cam.id and e.get("kind") == "trap" and abs(e["t0"] - job["t_ref"]) < 120 and e.get("ai"):
+                e["ai"]["trap"] = fired[0]
+        loop.call_soon_threadsafe(save_events)
+        caught_now = [t for t in holding if t["id"] in fired]
+        if caught_now and now - cam.caught_at > 3600:
+            # the footage shows a catch the trap watch did not call
+            t = caught_now[0]
+            cam.caught_at = job["t_ref"]
+            ev = {"id": f"{cam.id}-{int(job['t_ref'] * 1000)}", "cam": cam.id, "t0": round(job["t_ref"], 1),
+                  "t1": round(job["t_ref"] + 1, 1), "peak": 0, "kind": "trap", "heard": True, "rat": True,
+                  "caught": True, "ai": {"subject": "caught_rodent", "rodent": True, "conf": "high",
+                                         "trap": t["id"], "desc": res["summary"][:160]}}
+            try:
+                tmp = os.path.join(THUMBS, ev["id"] + ".tmp")
+                with open(tmp, "wb") as f:
+                    f.write(jpeg_filter(got[-1][1], f"scale={FW}:-2"))
+                os.replace(tmp, os.path.join(THUMBS, ev["id"] + ".jpg"))
+            except OSError:
+                pass
+            events.append(ev)
+            loop.call_soon_threadsafe(save_events)
+            archive(ev)
+            if cam.alerts and alert_hours_ok(now):
+                send_alert(cam, ev, title=TRAP_TITLES["caught_rodent"].format(cam.label),
+                           message=f"{t.get('name', 'Trap')} ({t['id']}): {res['summary'][:140]}",
+                           priority=VISION.get("rat_priority", 1))
+    if job["mode"] == "service":
+        if not holding:
+            cam.caught_at = 0.0        # the body is gone: sightings count again
+        refresh_ref(cam)
+    build_intel()
+
+
+def queue_track(cam, mode, t0, t1, t_ref=None, times=None):
+    if not vision_client or not VISION.get("trap_tracking", True):
+        return
+    if times is None:      # spread up to 12 looks across the visit, plus its end
+        k = 11
+        times = [t0 + (t1 - t0) * i / k for i in range(k)] + [t1]
+    track_jobs.append({"cam": cam.id, "mode": mode, "t0": t0, "t1": t1,
+                       "t_ref": t_ref if t_ref is not None else t0, "times": list(times)})
+
+
+async def tracker():
+    """Run queued trap-tracking jobs once their footage has been written, and end service visits."""
+    loop = asyncio.get_running_loop()
+    flag = os.path.join(APP, "recalibrate")
+    while True:
+        await asyncio.sleep(15)
+        now = time.time()
+        if os.path.exists(flag):          # manual: `--recalibrate`
+            try:
+                os.unlink(flag)
+            except OSError:
+                pass
+            for c in cams:
+                if c.online:
+                    queue_track(c, "service", now - 20, now, times=[now - 20, now - 10, now])
+        for c in cams:
+            # a person was at the traps and the view has been quiet for two minutes: take stock
+            if c.service_t0 and now - c.service_seen > 120 and not c.motion:
+                queue_track(c, "service", c.service_t0 - 5, now - 20)
+                log(f"{c.id}: service visit over, recalibrating the traps")
+                c.service_t0 = 0.0
+        for job in list(track_jobs):
+            cam = next((c for c in cams if c.id == job["cam"]), None)
+            if cam is None or now - job["t1"] > 1800:
+                track_jobs.remove(job)
+            elif footage_ready(cam.id, job["times"][-1]) and vision_budget_ok():
+                track_jobs.remove(job)
+                await loop.run_in_executor(None, retrack, cam, job, loop)
+
+
 def refresh_ref(cam):
     try:
         cam.ref_jpg = grab_frame(cam)
@@ -913,7 +1178,8 @@ def trap_review(cam, loop, changed, heard=False):
     events.append(ev)
     loop.call_soon_threadsafe(save_events)
     archive(ev)
-    title = TRAP_TITLES.get(v["change"]) if (caught or v["change"] == "trap_sprung_empty") else None
+    title = TRAP_TITLES.get(v["change"]) if (caught or v["change"] == "trap_sprung_empty"
+                                             and v["confidence"] != "low") else None
     if title and cam.alerts and alert_hours_ok(now):
         send_alert(cam, ev, title=title.format(cam.label), message=v["description"][:160],
                    priority=VISION.get("rat_priority", 1) if caught else None)
@@ -943,6 +1209,11 @@ def build_report(now=None):
         lines.append("Rodent sightings: none")
     for e in traps[-4:]:
         lines.append(f"{label.get(e['cam'], e['cam'])} {hm(e['t0'])}: {e['ai']['desc']}")
+    tr = [t for t in globals()["traps"]() if t.get("status")]
+    if tr:
+        armed = [t for t in tr if t["status"] == "armed"]
+        rest = ", ".join(f"{t['id']} {t['status']}" for t in tr if t["status"] != "armed")
+        lines.append(f"Traps: {len(armed)} of {len(tr)} armed" + (f" ({rest})" if rest else ""))
     lines.append(f"Other motion: {len(other)} event{'s' if len(other) != 1 else ''}")
     off = [c.label for c in cams if not c.online]
     lines.append(f"Cameras: {len(cams) - len(off)}/{len(cams)} online" + (f" (offline: {', '.join(off)})" if off else ""))
@@ -1100,6 +1371,11 @@ def review(cam, ev, loop):
     if ev.get("rat"):
         archive(ev)
     log(f"{cam.id}: vision: {verdict['subject']} ({verdict['confidence']}) {verdict['description'][:80]}")
+    if verdict["subject"] == "person" and verdict["confidence"] != "low":
+        if not cam.service_t0:
+            cam.service_t0 = ev["t0"]
+            log(f"{cam.id}: a person is at the traps; trap alerts on hold until they are done")
+        cam.service_seen = now
     if rat:
         if cam.alerts and alert_hours_ok(now) and now - cam.last_rat_alert >= VISION.get("rat_cooldown", 600):
             cam.last_rat_alert = cam.last_alert = now
@@ -1160,7 +1436,10 @@ def on_bang(cam, level, loop):
     for c in cams:
         if c.online and c.ref_jpg is not None and (not mapped or traps_for(c.id)):
             c.last_trap = c.heard_at = now
-            loop.run_in_executor(None, trap_review, c, loop, 0, True)
+            if not c.service_t0:
+                loop.run_in_executor(None, trap_review, c, loop, 0, True)
+                if traps_for(c.id):
+                    queue_track(c, "snap", now - 3, now + 50, t_ref=now, times=[now + o for o in SNAP_OFFSETS])
 
 
 async def listen(cam):
@@ -1248,6 +1527,8 @@ async def motion(cam):
                     streak = streak + 1 if hit else 0
                     if hit:
                         last_hit = now
+                        if cam.service_t0:
+                            cam.service_seen = now
                     if ev is None and streak >= m["hits"]:
                         t0 = now - (m["hits"] - 1) / MFPS
                         ev = {"id": f"{cam.id}-{int(t0 * 1000)}", "cam": cam.id,
@@ -1287,7 +1568,7 @@ async def motion(cam):
                             ev, cam.motion = None, False
                             save_events()
                 # trap watch: once a minute while nothing moves, has the still scene changed?
-                if (ev is None and vision_client and VISION.get("trap_watch", True)
+                if (ev is None and vision_client and VISION.get("trap_watch", True) and not cam.service_t0
                         and now - last_hit > 10 and now - scene_at >= 60):
                     scene_at = now
                     diff = n if scene_ref is None else sum(
@@ -1439,12 +1720,14 @@ async def main():
     for e in load_json(SIGHTINGS, []):      # a restart must not forget a catch
         if e.get("caught"):
             for c in cams:
-                if c.id == e["cam"]:
+                here = traps_for(c.id)
+                tracked = any("status" in t for t in here)
+                if c.id == e["cam"] and (not tracked or any(t.get("status") == "caught" for t in here)):
                     c.caught_at = max(c.caught_at, e["t0"])
     log("cameras: " + ", ".join(f"{c.id} ({c.mac}, last {c.ip})" for c in cams))
     server = await asyncio.start_server(http, "0.0.0.0", PORT)
     loop.run_in_executor(None, build_intel)
-    tasks = [server.serve_forever(), prune(), save_visitors(), reporter(), memguard()]
+    tasks = [server.serve_forever(), prune(), save_visitors(), reporter(), memguard(), tracker()]
     for c in cams:
         tasks += [watch(c), record(c), motion(c), poster(c), listen(c)]
     async with server:
@@ -1490,6 +1773,10 @@ elif "--map-traps" in sys.argv:
     save_json(os.path.join(APP, "traps.proposed.json"), {"traps": found})
     print("wrote traps.proposed.json - check thumbs/trapmap-<cam>.jpg, merge traps seen by two cameras into one "
           "entry with two views, then save as traps.json")
+elif "--recalibrate" in sys.argv:
+    # ask the running service to take stock of the traps now
+    open(os.path.join(APP, "recalibrate"), "w").close()
+    print("asked the service to recalibrate the traps; watch the log")
 elif "--test-report" in sys.argv:
     load()
     for c in cams:

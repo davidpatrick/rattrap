@@ -239,6 +239,11 @@
   .killrow{border-color:var(--red)!important;background:rgba(255,77,71,.07)!important}
   .tl-kill{width:2px;z-index:3}.tl-kill:after{display:none}.tl-kill .skull{position:absolute;top:-11px;left:-8px}
   @media(max-width:520px){.kstats{grid-template-columns:repeat(2,1fr)}.kcount b{font-size:54px}}
+  .trapbox.spr{border-color:var(--amber);border-style:dashed}.trapbox.spr b{color:var(--amber)}.trapbox.uns{border-color:var(--mut);border-style:dashed}.trapbox.uns b{color:var(--mut)}
+  .trapsum{border:1px solid var(--line);border-left:3px solid var(--grn);background:var(--panel);padding:9px 11px;margin-bottom:8px;font-size:12px;letter-spacing:1px;color:var(--grn-br)}
+  .trapsum.warn{border-left-color:var(--amber)}.trapsum.bad{border-left-color:var(--red)}
+  .trapsum b{font-family:var(--pix);font-weight:normal;font-size:24px;margin-right:4px}.trapsum span{display:block;color:var(--mut);font-size:11px;margin-top:3px;letter-spacing:.5px}
+  .intab td small{display:block}.intab td.mut{font-size:11.5px}
   .evrow.cur{outline:1px solid var(--grn);background:#10301d}.evrow.sndrow{border-left-color:#7fd4ff}.tl-snd{background:#7fd4ff!important;box-shadow:0 0 6px #7fd4ff}.tl-snd:after{border-top-color:#7fd4ff!important}
   .evday{font-size:11px;color:var(--mut);letter-spacing:2px;margin:12px 0 6px;border-bottom:1px solid var(--line);padding-bottom:4px}
   .evrow img{width:96px;height:54px}
@@ -377,10 +382,11 @@
     <div class="kpis" id="inkpis"></div>
     <h3 class="inh">WHERE THEY GO</h3><div class="insub" id="inmapsub"></div>
     <div class="inmap" id="inmap"><img id="inimg" alt=""><canvas id="inheat" width="320" height="180"></canvas><div id="inover"></div><div class="inscan"></div><div class="innone" id="innone"></div></div>
-    <div class="inleg"><span>TIME SPENT</span><span class="grad"></span><span>▢ TRAP</span><span style="color:var(--red)">▢ CAUGHT HERE</span><span style="color:var(--amber)">● IN / OUT</span></div>
+    <div class="inleg"><span>TIME SPENT</span><span class="grad"></span><span>▢ ARMED</span><span style="color:var(--amber)">▢ SPRUNG</span><span style="color:var(--red)">▢ CAUGHT</span><span style="color:var(--amber)">● IN / OUT</span></div>
     <h3 class="inh">WHEN THEY COME</h3><div class="insub">visits by hour</div>
     <div class="inhours" id="inhours"></div><div class="inhl" id="inhl"></div>
-    <h3 class="inh">TRAP SCOREBOARD</h3><div class="insub">how each trap is doing · distances are approximate</div>
+    <h3 class="inh">TRAP SCOREBOARD</h3><div class="insub">each trap is followed through the footage whenever it fires or is moved</div>
+    <div class="trapsum" id="trapsum" style="display:none"></div>
     <table class="intab" id="intab"></table>
     <h3 class="inh">SUGGESTED CHANGES</h3><div class="inadv" id="inadv"></div>
     <h3 class="inh">HIGHLIGHTS</h3><div class="insub">confirmed visits, newest first · tap to replay</div>
@@ -783,7 +789,7 @@
     var ov=$('inover'),h='';
     var caughtAt={};vis.forEach(function(v){if(v.caught&&v.ai&&v.ai.trap)caughtAt[v.ai.trap]=1;});
     (IN&&IN.traps||[]).forEach(function(t){var b=t.views[inCam];if(!b)return;
-      h+='<div class="trapbox'+(caughtAt[t.id]?' hit':'')+'" style="left:'+b[0]*100+'%;top:'+b[1]*100+'%;width:'+(b[2]-b[0])*100+'%;height:'+(b[3]-b[1])*100+'%"><b>'+esc(t.id)+'</b></div>';});
+      h+='<div class="trapbox'+(t.status==='caught'||(!t.status&&caughtAt[t.id])?' hit':t.status==='sprung'?' spr':t.status==='unsure'?' uns':'')+'" style="left:'+b[0]*100+'%;top:'+b[1]*100+'%;width:'+(b[2]-b[0])*100+'%;height:'+(b[3]-b[1])*100+'%"><b>'+esc(t.id)+'</b></div>';});
     var en=st&&st.entries&&st.entries[inCam];
     if(en){[['in','IN'],['out','OUT']].forEach(function(k){(en[k[0]]||[]).forEach(function(c){h+='<div class="inpt" style="left:'+c.x*100+'%;top:'+c.y*100+'%"><span'+(k[0]==='out'?' style="top:8px"':' style="top:-15px"')+'>'+k[1]+' ×'+c.n+'</span></div>';});});}
     ov.innerHTML=h;
@@ -797,10 +803,15 @@
       bars+='<div class="'+cls+'" style="height:'+(v/top*100)+'%">'+(v?'<span>'+v+'</span>':'')+'</div>';labs+='<span>'+(i%2?'':p(hh))+'</span>';});
     $('inhours').innerHTML=bars;$('inhl').innerHTML=labs;
     /* scoreboard */
-    var rows='<tr><th>TRAP</th><th>PASSES<br>NEARBY</th><th>CLOSEST</th><th>VISITED</th><th>RESULT</th></tr>';
-    (st?st.traps:[]).forEach(function(t){rows+='<tr><td><span class="id">'+esc(t.id)+'</span>'+esc(t.name)+'<small>'+t.cams.map(camLabel).join(' · ')+'</small></td><td>'+t.passes+'</td><td>'+(t.closest_cm==null?'—':t.closest_cm===0?'on it':'~'+t.closest_cm+' cm')+'</td><td>'+t.touched+'</td><td class="'+t.tone+'">'+esc(t.result)+'</td></tr>';});
+    var ST={armed:['ARMED','ok'],sprung:['SPRUNG','warn'],caught:['CAUGHT','bad'],unsure:['UNSURE','mut'],missing:['OUT OF VIEW','mut']};
+    var rows='<tr><th>TRAP</th><th>STATUS</th><th>PASSES<br>NEARBY</th><th>VISITED</th><th>RESULT</th></tr>';
+    (st?st.traps:[]).forEach(function(t){rows+='<tr><td><span class="id">'+esc(t.id)+'</span>'+esc(t.name)+'<small>'+(t.cams.length?t.cams.map(camLabel).join(' · '):'not in view')+'</small></td><td class="'+(ST[t.status]||['','mut'])[1]+'">'+(t.status==='caught'?skull(1,'in'):'')+(ST[t.status]||['—'])[0]+(t.since&&t.status!=='armed'?'<small>'+ago(t.since*1000)+'</small>':'')+'</td><td>'+t.passes+'</td><td>'+t.touched+'</td><td class="'+t.tone+'">'+esc(t.result)+'</td></tr>';});
     if(!st||!st.traps.length)rows+='<tr><td colspan="5" class="mut">no traps mapped yet</td></tr>';
     $('intab').innerHTML=rows;
+    var tl=(IN&&IN.traps||[]).filter(function(t){return t.status;}),ar=tl.filter(function(t){return t.status==='armed';}).length,sum=$('trapsum');
+    if(tl.length){var off=tl.filter(function(t){return t.status!=='armed';}).map(function(t){return esc(t.id)+' '+ST[t.status][0].toLowerCase();});
+      sum.className='trapsum '+(ar===tl.length?'ok':ar>=tl.length/2?'warn':'bad');sum.innerHTML='<b>'+ar+' OF '+tl.length+'</b> TRAPS ARMED'+(off.length?'<span>'+off.join(' · ')+'</span>':'');sum.style.display='block';}
+    else sum.style.display='none';
     /* advice */
     var ad=IN&&IN.advice,ah='';
     if(ad&&ad.items&&ad.items.length){var dt=new Date(ad.t*1000);ah='<div class="when">FROM THE MORNING REPORT · '+dayLabel(dt)+' '+hm(dt)+'</div><ol>';

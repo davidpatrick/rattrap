@@ -211,6 +211,36 @@ What the first real nights taught the trap watch:
 - After a catch is reported the model is told so, and the body lying in view
   stops triggering new checks.
 
+### Trap tracking
+
+Every trap in `traps.json` carries a `status` (armed, sprung, caught, unsure,
+missing) and its current position, and both are kept up to date from the
+footage, with no markers on the traps:
+
+- **After a snap is heard**, once the recording of that minute has been written,
+  13 full-size frames from 3 s before to 50 s after are shown to a stronger
+  model (`track_model`, default `claude-opus-5-5`) with the traps' last known
+  boxes. It follows each trap from frame to frame, says which one fired, where
+  each ended up and what state it is in. The frames are cropped to the part of
+  the view that changed, at double size: at normal size both models tested
+  named the wrong trap. If the footage shows a catch the trap watch did not
+  call, the catch is logged and alerted then.
+- **When a person is seen at the traps**, trap alerts are put on hold. Two
+  minutes after the view goes quiet, the visit's footage is used to recalibrate:
+  positions, statuses, new or removed traps, and whether a caught animal is
+  gone (which ends the rule that ignores its body). `--recalibrate` asks for
+  the same on demand.
+
+Replayed on the first real night (a snap that threw two traps, then a catch
+where the rat dragged the trap across the view) it named the right trap both
+times and ended with the right states. A track costs about 9 cents. Telling an
+armed snap trap from a sprung one that has not moved is still a judgement from
+its shape; `unsure` is a legitimate answer.
+
+The INTEL tab shows "N of M traps armed", a status per trap on the scoreboard,
+and the status as the colour of each trap's outline on the map; the morning
+report carries the same line.
+
 ### Kill board
 
 Catches are kept for good in `recordings/sightings.json`. The INTEL tab opens
