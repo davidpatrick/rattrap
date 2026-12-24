@@ -7,6 +7,9 @@ For every camera in cams.json it
   * records the main stream to 5-minute MP4 segments  /rec/<id>-YYYYmmdd-HHMMSS.mp4 (UTC)
   * watches the low-res sub stream for motion and logs events to /rec/events.json
     with a thumbnail in /rec/thumbs/
+  * notices when the still scene has changed (a trap sprung, bait gone) and has the
+    vision model compare before and after
+  * sends a morning report
 and it prunes anything older than RETAIN_DAYS and answers GET :8098/_status.
 
 Optionally (a "vision" block in cams.json) each motion event is shown to a Claude
@@ -83,6 +86,8 @@ class Cam:
         self.last_alert = 0.0
         self.last_review = 0.0
         self.last_rat_alert = 0.0
+        self.last_trap = 0.0
+        self.ref_jpg = None                 # the still scene, as the trap watch last saw it
 
 
 cams = []
@@ -90,10 +95,41 @@ cams = []
 #  "min_active": 1.0, "on": "rodent" | "all", "hours": [22, 7] or null, "utc_offset": -8, "url": "https://..."}
 ALERTS = {}
 # "vision" block of cams.json: {"api_key": "...", "model": "claude-sonnet-5-5", "effort": "low",
-#  "every": 30, "max_per_day": 200, "rat_cooldown": 60, "rat_priority": 1}
+#  "every": 30, "max_per_day": 200, "max_usd_per_day": 1.0, "rat_cooldown": 60, "rat_priority": 1,
+#  "trap_watch": true, "trap_every": 300, "trap_min_px": 60, "price": [in, out] per million tokens}
 VISION = {}
 vision_client = None
-vision_day = [None, 0]   # [UTC day, checks made that day]
+USAGE = os.path.join(APP, "vision-usage.json")
+# what the vision checks have used: today (local day), since the last morning report, and a short history
+usage = {"day": None, "checks": 0, "in": 0, "out": 0, "usd": 0.0, "warned": False,
+         "report_day": None, "since": {"checks": 0, "usd": 0.0}, "history": {}}
+PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.0, 10.0),
+          "claude-opus-5-5": (4.0, 20.0)}   # USD per million tokens (input, output)
+
+
+def local(now=None):
+    return time.gmtime((now or time.time()) + ALERTS.get("utc_offset", 0) * 3600)
+
+
+def save_usage():
+    try:
+        tmp = USAGE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(usage, f)
+        os.replace(tmp, USAGE)
+    except OSError as e:
+        log(f"usage save failed: {e}")
+
+
+def usage_roll():
+    day = time.strftime("%Y-%m-%d", local())
+    if usage["day"] != day:
+        if usage["day"]:
+            usage["history"][usage["day"]] = {"checks": usage["checks"], "usd": round(usage["usd"], 4)}
+            for k in sorted(usage["history"])[:-14]:
+                del usage["history"][k]
+        usage.update(day=day, checks=0, usd=0.0, warned=False)
+        usage["in"] = usage["out"] = 0
 procs = set()       # running ffmpeg children, so shutdown can let them finish their files
 events = []          # [{id, cam, t0, t1, peak}] ; t1 None while ongoing
 last_sweep = -1e9
@@ -111,6 +147,10 @@ def load():
             vision_client = anthropic.Anthropic(api_key=VISION["api_key"], timeout=40.0)
         except ImportError:
             log("vision: the anthropic package is not installed; rodent check disabled")
+    try:
+        usage.update(json.load(open(USAGE)))
+    except (OSError, ValueError):
+        pass
     try:
         st = json.load(open(STATE))
     except (OSError, ValueError):
@@ -390,10 +430,23 @@ VISION_PROMPT = (
 
 
 def vision_budget_ok():
-    day = time.strftime("%Y%m%d", time.gmtime())
-    if vision_day[0] != day:
-        vision_day[0], vision_day[1] = day, 0
-    return vision_day[1] < VISION.get("max_per_day", 200)
+    """True while today's checks are under both daily limits (count and estimated dollars).
+    The first time a limit is hit, says so once; checks resume at local midnight."""
+    usage_roll()
+    ok = (usage["checks"] < VISION.get("max_per_day", 200)
+          and usage["usd"] < VISION.get("max_usd_per_day", 1.0))
+    if not ok and not usage["warned"]:
+        usage["warned"] = True
+        save_usage()
+        log(f"vision: daily limit reached ({usage['checks']} checks, ${usage['usd']:.2f})")
+        if cams:
+            asyncio.get_running_loop().run_in_executor(
+                None, lambda: send_alert(
+                    cams[0], {"id": "latest-" + cams[0].id, "t0": time.time()},
+                    title="RATTRAP: AI check limit reached",
+                    message=(f"{usage['checks']} checks, about ${usage['usd']:.2f} today. Until midnight "
+                             "motion alerts are sent without the rodent check.")))
+    return ok
 
 
 def grab_frame(cam, width=1280):
@@ -408,20 +461,156 @@ def grab_frame(cam, width=1280):
     return out if out[:2] == b"\xff\xd8" else data
 
 
-def classify(frames):
-    """Ask the vision model whether a rodent is in view. Returns the verdict dict or None."""
+def ask(frames, prompt, schema):
+    """One vision call: frames + question -> dict matching schema. Counts what it used."""
     content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                             "data": base64.standard_b64encode(f).decode()}}
                for f in frames]
-    content.append({"type": "text", "text": VISION_PROMPT})
+    content.append({"type": "text", "text": prompt})
+    model = VISION.get("model", "claude-sonnet-5-5")
     r = vision_client.messages.create(
-        model=VISION.get("model", "claude-sonnet-5-5"), max_tokens=4000,
+        model=model, max_tokens=4000,
         output_config={"effort": VISION.get("effort", "low"),
-                       "format": {"type": "json_schema", "schema": VERDICT_SCHEMA}},
+                       "format": {"type": "json_schema", "schema": schema}},
         messages=[{"role": "user", "content": content}])
+    pin, pout = VISION.get("price") or PRICES.get(model, PRICES["claude-sonnet-5-5"])
+    cost = (r.usage.input_tokens * pin + r.usage.output_tokens * pout) / 1e6
+    usage_roll()
+    usage["checks"] += 1
+    usage["in"] += r.usage.input_tokens
+    usage["out"] += r.usage.output_tokens
+    usage["usd"] = round(usage["usd"] + cost, 5)
+    usage["since"]["checks"] += 1
+    usage["since"]["usd"] = round(usage["since"]["usd"] + cost, 5)
+    save_usage()
     if r.stop_reason != "end_turn":
         raise RuntimeError(f"stopped: {r.stop_reason}")
     return json.loads(next(b.text for b in r.content if b.type == "text"))
+
+
+def classify(frames):
+    """Ask the vision model whether a rodent is in view."""
+    return ask(frames, VISION_PROMPT, VERDICT_SCHEMA)
+
+
+# ---------------------------------------------------------------- trap watch
+TRAP_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "change": {"type": "string", "enum": ["caught_rodent", "trap_sprung_empty", "bait_changed",
+                                              "trap_moved", "object_moved", "lighting_only", "no_change"]},
+        "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+        "description": {"type": "string"},
+    },
+    "required": ["change", "confidence", "description"],
+    "additionalProperties": False,
+}
+TRAP_PROMPT = (
+    "Two frames from the same fixed security camera watching rodent traps: the first is the "
+    "scene BEFORE, the second is the scene NOW. Nothing is moving in either. Compare the traps "
+    "closely. `caught_rodent`: a rat or mouse is now held in or under a trap, or shut inside a "
+    "cage trap. `trap_sprung_empty`: a snap trap's bar has fired or a cage door has closed, with "
+    "no animal. `bait_changed`: bait is gone or moved. `trap_moved`: a trap has shifted or tipped. "
+    "`object_moved`: something else changed. `lighting_only`: only brightness, exposure, noise or "
+    "the on-screen clock differ. `no_change`: the scenes match. Report a catch only if you can see "
+    "the animal. `description`: under 20 words, which trap and what changed.")
+TRAP_TITLES = {"caught_rodent": "CAUGHT on {}", "trap_sprung_empty": "Trap sprung on {}"}
+
+
+def refresh_ref(cam):
+    try:
+        cam.ref_jpg = grab_frame(cam)
+    except Exception:
+        pass
+
+
+def trap_review(cam, loop, changed):
+    """Worker thread: the still scene differs from the last reference; ask what changed."""
+    before = cam.ref_jpg
+    try:
+        after = grab_frame(cam)
+        v = ask([before, after], TRAP_PROMPT, TRAP_SCHEMA)
+    except Exception as e:
+        log(f"{cam.id}: trap check failed: {str(e)[:200]}")
+        return
+    cam.ref_jpg = after
+    log(f"{cam.id}: trap check ({changed} px changed): {v['change']} ({v['confidence']}) {v['description'][:90]}")
+    if v["change"] in ("no_change", "lighting_only") or v["confidence"] == "low" and v["change"] == "object_moved":
+        return
+    now = time.time()
+    caught = v["change"] == "caught_rodent" and v["confidence"] != "low"
+    ev = {"id": f"{cam.id}-{int(now * 1000)}", "cam": cam.id, "t0": round(now, 1), "t1": round(now + 1, 1),
+          "peak": 0, "kind": "trap",
+          "ai": {"subject": v["change"], "rodent": caught, "conf": v["confidence"], "desc": v["description"][:160]}}
+    if caught:
+        ev["rat"] = ev["caught"] = True
+    try:
+        os.makedirs(THUMBS, exist_ok=True)
+        tmp = os.path.join(THUMBS, ev["id"] + ".tmp")
+        with open(tmp, "wb") as f:
+            f.write(after)
+        os.replace(tmp, os.path.join(THUMBS, ev["id"] + ".jpg"))
+    except OSError:
+        pass
+    events.append(ev)
+    loop.call_soon_threadsafe(save_events)
+    title = TRAP_TITLES.get(v["change"]) if (caught or v["change"] == "trap_sprung_empty") else None
+    if title and cam.alerts and alert_hours_ok(now):
+        send_alert(cam, ev, title=title.format(cam.label), message=v["description"][:160],
+                   priority=VISION.get("rat_priority", 1) if caught else None)
+
+
+# ------------------------------------------------------------- morning report
+def build_report(now=None):
+    """(title, message, camera, event) summarising the last 24 hours."""
+    now = now or time.time()
+    recent = [e for e in events if e["t0"] >= now - 86400]
+    hm = lambda t: time.strftime("%H:%M", local(t))
+    label = {c.id: c.label for c in cams}
+    lines = []
+    caught = [e for e in recent if e.get("caught")]
+    rats = [e for e in recent if e.get("rat") and not e.get("caught")]
+    traps = [e for e in recent if e.get("kind") == "trap" and not e.get("caught")]
+    other = [e for e in recent if not e.get("rat") and e.get("kind") != "trap"]
+    if caught:
+        lines.append("CAUGHT: " + "; ".join(f"{label.get(e['cam'], e['cam'])} {hm(e['t0'])}" for e in caught))
+    if rats:
+        per = {}
+        for e in rats:
+            per.setdefault(e["cam"], []).append(hm(e["t0"]))
+        lines.append(f"Rodent sightings: {len(rats)} - " + "; ".join(
+            f"{label.get(c, c)}: {', '.join(t[:6])}{' ...' if len(t) > 6 else ''}" for c, t in per.items()))
+    else:
+        lines.append("Rodent sightings: none")
+    for e in traps[-4:]:
+        lines.append(f"{label.get(e['cam'], e['cam'])} {hm(e['t0'])}: {e['ai']['desc']}")
+    lines.append(f"Other motion: {len(other)} event{'s' if len(other) != 1 else ''}")
+    off = [c.label for c in cams if not c.online]
+    lines.append(f"Cameras: {len(cams) - len(off)}/{len(cams)} online" + (f" (offline: {', '.join(off)})" if off else ""))
+    if vision_client:
+        lines.append(f"AI checks: {usage['since']['checks']}, about ${usage['since']['usd']:.2f}"
+                     f" (daily limit ${VISION.get('max_usd_per_day', 1.0):.2f})")
+    best = (caught or rats or [None])[-1]
+    cam = next((c for c in cams if best and c.id == best["cam"]), cams[0])
+    title = "RATTRAP: " + (f"{len(caught)} caught" if caught else f"{len(rats)} sighting{'s' if len(rats) != 1 else ''}" if rats else "quiet night")
+    return title, "\n".join(lines)[:1000], cam, best or {"id": "latest-" + cam.id, "t0": now}
+
+
+async def reporter():
+    """One summary push a day at alerts.report_hour local time (default 7; null turns it off)."""
+    loop = asyncio.get_running_loop()
+    while True:
+        await asyncio.sleep(30)
+        hour = ALERTS.get("report_hour", 7)
+        lt = local()
+        day = time.strftime("%Y-%m-%d", lt)
+        if hour is None or lt.tm_hour != hour or usage["report_day"] == day:
+            continue
+        usage["report_day"] = day
+        title, msg, cam, ev = build_report()
+        usage["since"] = {"checks": 0, "usd": 0.0}
+        save_usage()
+        loop.run_in_executor(None, lambda: send_alert(cam, ev, title=title, message=msg, priority=0))
 
 
 # verdicts that are not worth a push when alerts.on is "rodent" (the default with vision on)
@@ -446,7 +635,6 @@ def review(cam, ev, loop):
             except Exception:
                 if not frames and k == 2:
                     raise
-        vision_day[1] += 1
         verdict = classify(frames)
     except Exception as e:
         log(f"{cam.id}: vision check failed: {str(e)[:200]}")
@@ -506,6 +694,7 @@ async def motion(cam):
     for x0, y0, x1, y1 in m["mask"]:
         for row in range(int(y0 * MH), min(MH, int(y1 * MH + 0.999))):
             blank.append((row * MW + int(x0 * MW), row * MW + min(MW, int(x1 * MW + 0.999))))
+    scene_ref, scene_at = None, 0.0   # trap watch: the scene when it was last still
     while True:
         if not cam.online:
             await asyncio.sleep(5)
@@ -560,6 +749,21 @@ async def motion(cam):
                             streak = 0
                             ev, cam.motion = None, False
                             save_events()
+                # trap watch: once a minute while nothing moves, has the still scene changed?
+                if (ev is None and vision_client and VISION.get("trap_watch", True)
+                        and now - last_hit > 10 and now - scene_at >= 60):
+                    scene_at = now
+                    diff = n if scene_ref is None else sum(
+                        1 for a, b in zip(cur, scene_ref) if a - b > px or b - a > px)
+                    if scene_ref is None or cam.ref_jpg is None or diff > m["max"] * n:
+                        # first look, or the whole picture changed (day/night switch): new reference
+                        scene_ref = bytes(cur)
+                        loop.run_in_executor(None, refresh_ref, cam)
+                    elif (diff >= VISION.get("trap_min_px", 60)
+                          and now - cam.last_trap >= VISION.get("trap_every", 300)
+                          and vision_budget_ok()):
+                        cam.last_trap, scene_ref = now, bytes(cur)
+                        loop.run_in_executor(None, trap_review, cam, loop, diff)
                 prev = cur
         except (asyncio.IncompleteReadError, asyncio.TimeoutError, OSError):
             pass
@@ -696,7 +900,7 @@ async def main():
         loop.add_signal_handler(sig, lambda: asyncio.ensure_future(shutdown()))
     log("cameras: " + ", ".join(f"{c.id} ({c.mac}, last {c.ip})" for c in cams))
     server = await asyncio.start_server(http, "0.0.0.0", PORT)
-    tasks = [server.serve_forever(), prune(), save_visitors()]
+    tasks = [server.serve_forever(), prune(), save_visitors(), reporter()]
     for c in cams:
         tasks += [watch(c), record(c), motion(c), poster(c)]
     async with server:
@@ -708,6 +912,14 @@ if "--test-alert" in sys.argv:
     for c in cams:
         send_alert(c, {"id": "latest-" + c.id, "t0": time.time()}, test=True)
         break
+elif "--test-report" in sys.argv:
+    load()
+    for c in cams:
+        c.online = True
+    title, msg, cam, ev = build_report()
+    print(title + "\n" + msg)
+    if "--send" in sys.argv:
+        send_alert(cam, ev, title=title, message=msg, priority=0)
 elif "--test-vision" in sys.argv:
     load()
     for c in cams:

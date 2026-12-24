@@ -515,7 +515,7 @@
             c.live=i===arr.length-1&&t-c.mt<30000;
             c.end=c.live?t:Math.min(nx,c.mt>c.start?c.mt:nx);if(!isFinite(c.end))c.end=c.start+300000;});}
         CL=cl;}
-      EV=(res[1]||[]).map(function(e){return{id:e.id,cam:e.cam,t0:e.t0*1000,t1:e.t1?e.t1*1000:null,peak:e.peak||0,ai:e.ai||null,rat:!!e.rat};}).sort(function(x,y){return x.t0-y.t0;});
+      EV=(res[1]||[]).map(function(e){return{id:e.id,cam:e.cam,t0:e.t0*1000,t1:e.t1?e.t1*1000:null,peak:e.peak||0,ai:e.ai||null,rat:!!e.rat,kind:e.kind||'motion',caught:!!e.caught};}).sort(function(x,y){return x.t0-y.t0;});
       dataAt=Date.now();renderSight();
       var day=t-86400000,n=EV.filter(function(e){return e.t0>=day;}).length;$('evcnt').textContent=n?'('+n+')':'';
       renderTL();if(curTab()==='events')renderEvents();});}
@@ -630,7 +630,7 @@
       var row=document.createElement('div');
       if(r.kind==='m'){var e=r.e,on=!e.t1,len=((e.t1||n)-e.t0)/1000;row.className=e.rat?'evrow sightrow':'evrow motrow';var what=e.ai?'<br><span class="ai">'+esc(e.ai.desc)+'</span>':'';
         row.innerHTML='<img loading="lazy" alt="" src="clips/thumbs/'+e.id+'.jpg" onerror="this.style.visibility=\'hidden\'">'+
-          '<span class="tm">'+hms(d)+'</span><span class="mt"><b>'+(e.rat?'RAT DETECTED':'MOTION')+'</b> · '+camLabel(e.cam)+what+'<br>'+(on?'<span class="now">● HAPPENING NOW</span>':shortDur(len)+' <span class="pk" title="how much of the frame moved"><i style="width:'+Math.min(100,e.peak*12)+'%"></i></span>')+'</span><span class="dur">▸ replay</span>';
+          '<span class="tm">'+hms(d)+'</span><span class="mt"><b>'+(e.caught?'RAT CAUGHT':e.kind==='trap'?'TRAP CHANGE':e.rat?'RAT DETECTED':'MOTION')+'</b> · '+camLabel(e.cam)+what+'<br>'+(e.kind==='trap'?'':on?'<span class="now">● HAPPENING NOW</span>':shortDur(len)+' <span class="pk" title="how much of the frame moved"><i style="width:'+Math.min(100,e.peak*12)+'%"></i></span>')+'</span><span class="dur">▸ replay</span>';
         row.onclick=function(){if(on){goTab('live');selectCam(e.cam);}else jump(e.cam,e.t0);};}
       box.appendChild(row);shown++;});
     if(rows.length>shown){var more=document.createElement('div');more.className='evempty';more.textContent='showing the newest '+shown+' of '+rows.length+' events';box.appendChild(more);}}

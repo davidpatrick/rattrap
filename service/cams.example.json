@@ -30,13 +30,15 @@
     "utc_offset": -8,
     "url": "https://cams.example.com",
     "min_active": 1.0,
-    "on": "rodent"
+    "on": "rodent",
+    "report_hour": 7
   },
   "vision": {
     "api_key": "YOUR_ANTHROPIC_API_KEY",
     "model": "claude-sonnet-5-5",
     "every": 30,
     "max_per_day": 200,
-    "rat_priority": 1
+    "rat_priority": 1,
+    "max_usd_per_day": 1.0
   }
 }

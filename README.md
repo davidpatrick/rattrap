@@ -123,6 +123,30 @@ event starts and again while it keeps moving, at most once per camera per
 `every` seconds and `max_per_day` times a day
 in total, so the cost is bounded.
 
+#### Trap watch
+
+Motion detection cannot see a catch: a snap trap fires in an instant and what it
+holds does not move. So once a minute, while nothing is moving, the service
+compares the still scene with the last one it saw (locally, for free). If enough
+has changed, the vision model is shown the before and after frames and says what
+happened: a rodent caught, a trap sprung empty, bait gone, a trap moved. A catch
+is alerted as "CAUGHT on CAM 01" and a sprung trap as "Trap sprung"; the rest
+are logged on the Events tab. At most one comparison per camera per `trap_every`
+seconds (300); `trap_min_px` (60) is how much of the 320x180 detection frame
+must differ; `"trap_watch": false` turns it off.
+
+#### Cost and the daily limit
+
+Every vision call is counted, with its cost estimated from the tokens it used.
+Two limits apply per local day, whichever is hit first: `max_per_day` calls
+(200) and `max_usd_per_day` dollars (1.00). When a limit is reached you get one
+push saying so; until midnight the rodent check and trap watch stop and motion
+alerts go out without a verdict. Nothing else stops working. Rough costs on the
+default model: a rodent check (three frames) about 1 cent, a trap comparison
+(two frames) about 0.7 cents. Usage is kept in `vision-usage.json` and reported
+each morning. Set a spend limit on the API key's workspace as well; the limits
+here are estimates made by this service, not a billing guarantee.
+
 #### Which model
 
 We compared three models on the same live frames: infrared night footage of a
@@ -154,6 +178,14 @@ docker compose exec rattrap python /opt/rattrap/rattrap.py --test-vision
 
 Frames leave your network for this check; leave the block out to keep
 everything local.
+
+### Morning report
+
+One push a day at `alerts.report_hour` (local time, default 7; `null` turns it
+off) covering the last 24 hours: catches, rodent sightings per camera with
+times, trap changes, other motion, cameras offline, and what the vision checks
+cost. Preview it with `docker compose exec rattrap python /opt/rattrap/rattrap.py --test-report`
+(add `--send` to push it).
 
 ## Security — read before exposing this to the internet
 
