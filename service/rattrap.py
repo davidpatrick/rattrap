@@ -89,7 +89,7 @@ cams = []
 # "alerts" block of cams.json: {"pushover": {"token", "user"}, "cooldown": 300,
 #  "min_seconds": 3, "hours": [22, 7] or null, "utc_offset": -8, "url": "https://..."}
 ALERTS = {}
-# "vision" block of cams.json: {"api_key": "...", "model": "claude-opus-5-5", "effort": "low",
+# "vision" block of cams.json: {"api_key": "...", "model": "claude-sonnet-5-5", "effort": "low",
 #  "min_seconds": 3, "every": 20, "max_per_day": 200, "rat_cooldown": 60, "rat_priority": 0}
 VISION = {}
 vision_client = None
@@ -412,7 +412,7 @@ def classify(frames):
                for f in frames]
     content.append({"type": "text", "text": VISION_PROMPT})
     r = vision_client.messages.create(
-        model=VISION.get("model", "claude-opus-5-5"), max_tokens=4000,
+        model=VISION.get("model", "claude-sonnet-5-5"), max_tokens=4000,
         output_config={"effort": VISION.get("effort", "low"),
                        "format": {"type": "json_schema", "schema": VERDICT_SCHEMA}},
         messages=[{"role": "user", "content": content}])

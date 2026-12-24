@@ -33,7 +33,7 @@
   },
   "vision": {
     "api_key": "YOUR_ANTHROPIC_API_KEY",
-    "model": "claude-opus-5-5",
+    "model": "claude-sonnet-5-5",
     "min_seconds": 3,
     "every": 20,
     "max_per_day": 200

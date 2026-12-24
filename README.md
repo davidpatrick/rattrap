@@ -110,14 +110,35 @@ alerted as "RAT on CAM 01"; everything else is still logged as motion, with a
 one-line description of what moved.
 
 ```json
-"vision": {"api_key": "sk-ant-...", "model": "claude-opus-5-5",
+"vision": {"api_key": "sk-ant-...", "model": "claude-sonnet-5-5",
            "min_seconds": 3, "every": 20, "max_per_day": 200}
 ```
 
 Each check sends two frames scaled to 1280 px (about 3,300 input tokens). It
 runs at most once per camera per `every` seconds and `max_per_day` times a day
-in total, so the cost is bounded. Smaller models are cheaper but, on night-vision
-footage of a baited trap, the smallest one reported rodents that were not there.
+in total, so the cost is bounded.
+
+#### Which model
+
+We compared three models on the same live frames: infrared night footage of a
+car interior, one camera on an empty wire cage trap with a bait card inside,
+the other on a floor with snap traps. No rodent was present in any frame
+(checked by eye). Frames were scaled to 1280 px (about 1,600 input tokens each;
+at full 2560x1440 they cost about 5,200).
+
+| Model | Empty cage trap | Floor with snap traps | Cost per check (2 frames) |
+|---|---|---|---|
+| `claude-opus-5-5` | correct: "empty wire cage trap, no rodent visible" | correct | ~1.5 cents |
+| `claude-sonnet-5-5` | correct: "trap appears empty" | correct | ~0.7 cents |
+| `claude-haiku-5-5` | **wrong on two of three runs**: reported a rodent in the trap (the bait card); "unclear" on the third | correct | ~0.03 cents |
+
+Sonnet matched Opus at half the price and is the default. Haiku is fifty times
+cheaper but its false alarms on the baited trap would make a "RAT" alert
+meaningless. This is a small test — two scenes, a handful of runs, and no frame
+with a real rodent in it — so it shows which models stay quiet on an empty
+trap, not how reliably any of them spots a rat. Run `--test-vision` against
+your own cameras before trusting it. Set `"model"` to change it.
+
 `rat_cooldown` (60 s) spaces out rodent alerts; `rat_priority` sets their
 Pushover priority. Test with:
 
