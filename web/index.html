@@ -216,6 +216,7 @@
   .evrow.sightrow{border-left-color:var(--red)}.evrow.sightrow .tm{color:var(--red)}
   .evrow .mt b{color:var(--grn-br);font-weight:normal}
   .evrow .now{color:var(--red)}
+.evrow .ai{color:var(--grn)}
   .pk{display:inline-block;width:46px;height:6px;border:1px solid var(--line);vertical-align:1px;margin-left:6px}
   .pk i{display:block;height:100%;background:var(--amber)}
 </style>
@@ -498,7 +499,9 @@
   /* ---------- sightings (this device only, localStorage) ---------- */
   function loadSight(){try{var v=localStorage.getItem('rattrap_sightings');return JSON.parse(v||'[]');}catch(e){return[];}}
   function saveSight(a){try{localStorage.setItem('rattrap_sightings',JSON.stringify(a));}catch(e){}}
-  function renderSight(){$('sightCount').textContent='RATS: '+loadSight().length;}
+  function esc(x){return String(x).replace(/[&<>"']/g,function(c){return'&#'+c.charCodeAt(0)+';';});}
+  /* RATS = sightings marked on this device + motion events the vision check flagged as a rodent */
+  function renderSight(){$('sightCount').textContent='RATS: '+(loadSight().length+(typeof EV==='undefined'||!EV?[]:EV).filter(function(e){return e.rat;}).length);}
   $('markBtn').onclick=function(){var d=new Date(),a=loadSight(),cam=selCam,full=grab();
     function finish(tb){a.unshift({t:d.getTime(),cam:cam,thumb:tb});saveSight(a);renderSight();renderTL();toast('⚠ SIGHTING LOGGED '+hm(d));}
     if(!full){finish(null);return;}
@@ -521,8 +524,8 @@
             c.live=i===arr.length-1&&t-c.mt<30000;
             c.end=c.live?t:Math.min(nx,c.mt>c.start?c.mt:nx);if(!isFinite(c.end))c.end=c.start+300000;});}
         CL=cl;}
-      EV=(res[1]||[]).map(function(e){return{id:e.id,cam:e.cam,t0:e.t0*1000,t1:e.t1?e.t1*1000:null,peak:e.peak||0};}).sort(function(x,y){return x.t0-y.t0;});
-      dataAt=Date.now();
+      EV=(res[1]||[]).map(function(e){return{id:e.id,cam:e.cam,t0:e.t0*1000,t1:e.t1?e.t1*1000:null,peak:e.peak||0,ai:e.ai||null,rat:!!e.rat};}).sort(function(x,y){return x.t0-y.t0;});
+      dataAt=Date.now();renderSight();
       var day=t-86400000,n=EV.filter(function(e){return e.t0>=day;}).length;$('evcnt').textContent=n?'('+n+')':'';
       renderTL();if(curTab()==='events')renderEvents();});}
   setInterval(function(){if(!document.hidden&&curTab()!=='live')refreshData();},30000);
@@ -583,6 +586,7 @@
     EV.forEach(function(e){if(e.cam!==pbCam)return;var e1=e.t1||now();if(e1<a||e.t0>b)return;var x0=Math.max(0,fx(e.t0)),x1=Math.min(100,fx(e1));
       h+='<div class="tl-mot" style="left:'+x0+'%;width:'+(x1-x0)+'%"></div>';});
     loadSight().forEach(function(s){if(s.t<a||s.t>b||(s.cam&&s.cam!==pbCam))return;h+='<div class="tl-sight" style="left:'+fx(s.t)+'%"></div>';});
+    EV.forEach(function(e){if(e.rat&&e.cam===pbCam&&e.t0>=a&&e.t0<=b)h+='<div class="tl-sight" style="left:'+fx(e.t0)+'%"></div>';});
     var n=now();if(n<b)h+='<div class="tl-future" style="left:'+Math.max(0,fx(n))+'%;right:0"></div>';
     h+='<div class="tl-ghost" id="tlghost"></div><div class="tl-head" id="tlhead"></div>';
     tl.innerHTML=h;moveHead();
@@ -627,17 +631,17 @@
       b.onclick=function(){evFilter=f[0];buildEvBar();renderEvents();};bar.appendChild(b);});}
   function jump(cam,t){if(cam&&CL[cam]){pbCam=cam;}pbInit=true;goTab('playback');refreshData().then(function(){buildPbCams();if(viewSpan===86400000)viewSpan=3600000;viewStart=t-viewSpan/2;seek(t-3000);});}
   function renderEvents(){var box=$('events'),rows=[],n=now();
-    if(evFilter!=='sight')EV.forEach(function(e){rows.push({t:e.t0,kind:'m',e:e});});
+    EV.forEach(function(e){if(evFilter==='all'||(evFilter==='sight'?e.rat:!e.rat))rows.push({t:e.t0,kind:'m',e:e});});
     if(evFilter!=='motion')loadSight().forEach(function(s,i){rows.push({t:s.t,kind:'s',s:s,i:i});});
     rows.sort(function(x,y){return y.t-x.t;});
-    if(!rows.length){box.innerHTML='<div class="evempty">'+(evFilter==='sight'?'no sightings marked on this device yet — hit ⚠ MARK SIGHTING on the live view.':'no motion detected in the last 7 days. The motion sensor watches every camera around the clock.')+'</div>';return;}
+    if(!rows.length){box.innerHTML='<div class="evempty">'+(evFilter==='sight'?'no rats detected and no sightings marked on this device yet.':'no motion detected in the last 7 days. The motion sensor watches every camera around the clock.')+'</div>';return;}
     box.innerHTML='';var lastDay=null,shown=0;
     rows.slice(0,400).forEach(function(r){var d=new Date(r.t),dk=midnight(r.t);
       if(dk!==lastDay){lastDay=dk;var hd=document.createElement('div');hd.className='evday';hd.textContent=(dk===midnight(n)?'TODAY · ':dk===midnight(n-86400000)?'YESTERDAY · ':'')+dayLabel(d);box.appendChild(hd);}
       var row=document.createElement('div');
-      if(r.kind==='m'){var e=r.e,on=!e.t1,len=((e.t1||n)-e.t0)/1000;row.className='evrow motrow';
+      if(r.kind==='m'){var e=r.e,on=!e.t1,len=((e.t1||n)-e.t0)/1000;row.className=e.rat?'evrow sightrow':'evrow motrow';var what=e.ai?'<br><span class="ai">'+esc(e.ai.desc)+'</span>':'';
         row.innerHTML='<img loading="lazy" alt="" src="clips/thumbs/'+e.id+'.jpg" onerror="this.style.visibility=\'hidden\'">'+
-          '<span class="tm">'+hms(d)+'</span><span class="mt"><b>MOTION</b> · '+camLabel(e.cam)+'<br>'+(on?'<span class="now">● HAPPENING NOW</span>':shortDur(len)+' <span class="pk" title="how much of the frame moved"><i style="width:'+Math.min(100,e.peak*12)+'%"></i></span>')+'</span><span class="dur">▸ replay</span>';
+          '<span class="tm">'+hms(d)+'</span><span class="mt"><b>'+(e.rat?'RAT DETECTED':'MOTION')+'</b> · '+camLabel(e.cam)+what+'<br>'+(on?'<span class="now">● HAPPENING NOW</span>':shortDur(len)+' <span class="pk" title="how much of the frame moved"><i style="width:'+Math.min(100,e.peak*12)+'%"></i></span>')+'</span><span class="dur">▸ replay</span>';
         row.onclick=function(){if(on){goTab('live');selectCam(e.cam);}else jump(e.cam,e.t0);};}
       else{var s=r.s;row.className='evrow sightrow';
         row.innerHTML=(s.thumb?'<img alt="" src="'+s.thumb+'">':'<span class="ic">⚠</span>')+'<span class="tm">'+hms(d)+'</span><span class="mt"><b>RAT SIGHTING</b> · '+(s.cam?camLabel(s.cam):'flagged')+'<br>marked by you</span><span class="dur">▸ replay</span><span class="del" title="delete">✕</span>';

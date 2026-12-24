@@ -9,14 +9,21 @@ For every camera in cams.json it
     with a thumbnail in /rec/thumbs/
 and it prunes anything older than RETAIN_DAYS and answers GET :8098/_status.
 
-Host networking (needs the host ARP table and go2rtc on 127.0.0.1). Stdlib + ffmpeg.
+Optionally (a "vision" block in cams.json) each motion event is shown to a Claude
+vision model, which says whether a rodent is in view; those events are flagged
+as sightings and alerted as such.
+
+Host networking (needs the host ARP table and go2rtc on 127.0.0.1). Stdlib + ffmpeg;
+the vision check also needs the `anthropic` package.
 """
 import asyncio
+import base64
 import json
 import os
 import re
 import sys
 import signal
+import subprocess
 import time
 import urllib.parse
 import urllib.request
@@ -74,12 +81,19 @@ class Cam:
         self.announced = False
         self.alerts = c.get("alerts", True)   # per-camera on/off
         self.last_alert = 0.0
+        self.last_review = 0.0
+        self.last_rat_alert = 0.0
 
 
 cams = []
 # "alerts" block of cams.json: {"pushover": {"token", "user"}, "cooldown": 300,
 #  "min_seconds": 3, "hours": [22, 7] or null, "utc_offset": -8, "url": "https://..."}
 ALERTS = {}
+# "vision" block of cams.json: {"api_key": "...", "model": "claude-opus-5-5", "effort": "low",
+#  "min_seconds": 3, "every": 20, "max_per_day": 200, "rat_cooldown": 60, "rat_priority": 0}
+VISION = {}
+vision_client = None
+vision_day = [None, 0]   # [UTC day, checks made that day]
 procs = set()       # running ffmpeg children, so shutdown can let them finish their files
 events = []          # [{id, cam, t0, t1, peak}] ; t1 None while ongoing
 last_sweep = -1e9
@@ -87,9 +101,16 @@ last_sweep = -1e9
 
 # ---------------------------------------------------------------- persistence
 def load():
-    global cams, events, ALERTS
+    global cams, events, ALERTS, VISION, vision_client
     cfg = json.load(open(CFG))
     ALERTS = cfg.get("alerts") or {}
+    VISION = cfg.get("vision") or {}
+    if VISION.get("api_key") and VISION.get("enabled", True):
+        try:
+            import anthropic
+            vision_client = anthropic.Anthropic(api_key=VISION["api_key"], timeout=40.0)
+        except ImportError:
+            log("vision: the anthropic package is not installed; rodent check disabled")
     try:
         st = json.load(open(STATE))
     except (OSError, ValueError):
@@ -303,7 +324,7 @@ def alert_hours_ok(now):
     return a <= hour < b if a <= b else hour >= a or hour < b
 
 
-def send_alert(cam, ev, test=False):
+def send_alert(cam, ev, test=False, title=None, message=None, priority=None):
     """Push one motion alert through Pushover, with the event's still attached if it exists."""
     po = ALERTS.get("pushover") or {}
     if not (po.get("token") and po.get("user")):
@@ -311,9 +332,10 @@ def send_alert(cam, ev, test=False):
     t0 = ev["t0"]
     base = (ALERTS.get("url") or "").rstrip("/")
     fields = {"token": po["token"], "user": po["user"],
-              "title": "RATTRAP" + (" test" if test else ""),
-              "message": ("Test alert from " if test else "Motion on ") + cam.label,
-              "timestamp": str(int(t0)), "priority": str(ALERTS.get("priority", 0))}
+              "title": title or "RATTRAP" + (" test" if test else ""),
+              "message": message or ("Test alert from " if test else "Motion on ") + cam.label,
+              "timestamp": str(int(t0)),
+              "priority": str(ALERTS.get("priority", 0) if priority is None else priority)}
     if base:
         fields["url"] = f"{base}/#cam={cam.id}&t={int(t0 * 1000)}"
         fields["url_title"] = "Replay in RATTRAP"
@@ -340,6 +362,102 @@ def send_alert(cam, ev, test=False):
         return False
     log(f"{cam.id}: alert sent" if ok else f"{cam.id}: alert rejected")
     return ok
+
+
+# ------------------------------------------------------------- vision check
+VERDICT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "subject": {"type": "string", "enum": ["rodent", "person", "pet", "other_animal",
+                                               "light_or_shadow", "nothing", "unclear"]},
+        "rodent": {"type": "boolean"},
+        "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+        "description": {"type": "string"},
+    },
+    "required": ["subject", "rodent", "confidence", "description"],
+    "additionalProperties": False,
+}
+VISION_PROMPT = (
+    "These are consecutive frames, about two seconds apart, from a fixed security camera "
+    "that watches rodent traps. Motion was just detected. Decide whether a live rat or mouse "
+    "is actually visible in any frame. Traps, bait, bait cards, debris, stains and shadows "
+    "are not rodents; an empty trap is `nothing`. Set `rodent` true only if you can point to "
+    "the animal itself. `subject` is whatever most likely caused the motion. `description`: "
+    "under 15 words, what is in view and where the animal is, if any.")
+
+
+def vision_budget_ok():
+    day = time.strftime("%Y%m%d", time.gmtime())
+    if vision_day[0] != day:
+        vision_day[0], vision_day[1] = day, 0
+    return vision_day[1] < VISION.get("max_per_day", 200)
+
+
+def grab_frame(cam, width=1280):
+    """One JPEG of the main stream, scaled down so a check costs fewer tokens."""
+    with urllib.request.urlopen(f"{GO2RTC}/api/frame.jpeg?src={cam.id}", timeout=12) as r:
+        data = r.read()
+    if data[:2] != b"\xff\xd8":
+        raise ValueError("no frame")
+    out = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "mjpeg", "-i", "pipe:0",
+                          "-vf", f"scale={width}:-2", "-q:v", "4", "-frames:v", "1", "-f", "mjpeg", "pipe:1"],
+                         input=data, capture_output=True, timeout=20).stdout
+    return out if out[:2] == b"\xff\xd8" else data
+
+
+def classify(frames):
+    """Ask the vision model whether a rodent is in view. Returns the verdict dict or None."""
+    content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                            "data": base64.standard_b64encode(f).decode()}}
+               for f in frames]
+    content.append({"type": "text", "text": VISION_PROMPT})
+    r = vision_client.messages.create(
+        model=VISION.get("model", "claude-opus-5-5"), max_tokens=4000,
+        output_config={"effort": VISION.get("effort", "low"),
+                       "format": {"type": "json_schema", "schema": VERDICT_SCHEMA}},
+        messages=[{"role": "user", "content": content}])
+    if r.stop_reason != "end_turn":
+        raise RuntimeError(f"stopped: {r.stop_reason}")
+    return json.loads(next(b.text for b in r.content if b.type == "text"))
+
+
+def review(cam, ev, want_alert, loop):
+    """Runs in a worker thread: look at the event, record the verdict, send the right alert."""
+    verdict = None
+    try:
+        frames = [grab_frame(cam)]
+        time.sleep(2)
+        frames.append(grab_frame(cam))
+        vision_day[1] += 1
+        verdict = classify(frames)
+    except Exception as e:
+        log(f"{cam.id}: vision check failed: {str(e)[:200]}")
+    if verdict is None:
+        if want_alert:
+            send_alert(cam, ev)
+        return
+    rat = bool(verdict["rodent"]) and verdict["confidence"] != "low"
+    ev["ai"] = {"subject": verdict["subject"], "rodent": bool(verdict["rodent"]),
+                "conf": verdict["confidence"], "desc": verdict["description"][:160]}
+    if rat:
+        ev["rat"] = True
+        try:   # keep the frame the verdict was made on as the event's picture
+            tmp = os.path.join(THUMBS, ev["id"] + ".tmp")
+            with open(tmp, "wb") as f:
+                f.write(frames[-1])
+            os.replace(tmp, os.path.join(THUMBS, ev["id"] + ".jpg"))
+        except OSError:
+            pass
+    loop.call_soon_threadsafe(save_events)
+    log(f"{cam.id}: vision: {verdict['subject']} ({verdict['confidence']}) {verdict['description'][:80]}")
+    now = time.time()
+    if rat and cam.alerts and alert_hours_ok(now) and (
+            want_alert or now - cam.last_rat_alert >= VISION.get("rat_cooldown", 60)):
+        cam.last_rat_alert = now
+        send_alert(cam, ev, title=f"RAT on {cam.label}", message=ev["ai"]["desc"],
+                   priority=VISION.get("rat_priority"))
+    elif want_alert:
+        send_alert(cam, ev, message=f"Motion on {cam.label}: {ev['ai']['desc']}")
 
 
 async def poster(cam):
@@ -370,7 +488,7 @@ async def motion(cam):
             continue
         p = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-        prev, streak, ev, last_hit, alerted = None, 0, None, 0.0, False
+        prev, streak, ev, last_hit, alerted, reviewed = None, 0, None, 0.0, False, False
         try:
             while True:
                 cur = await asyncio.wait_for(p.stdout.readexactly(n), 30)
@@ -391,14 +509,24 @@ async def motion(cam):
                               "t0": round(t0, 1), "t1": None, "peak": 0}
                         events.append(ev)
                         cam.motion = True
-                        alerted = False
+                        alerted = reviewed = False
                         save_events()
                         loop.run_in_executor(None, fetch_thumb, cam, ev["id"])
                     if ev is not None:
                         # alert once motion has lasted min_seconds, at most one per cooldown
-                        if (not alerted and now - ev["t0"] >= ALERTS.get("min_seconds", 3)
-                                and cam.alerts and alert_hours_ok(now)
-                                and now - cam.last_alert >= ALERTS.get("cooldown", 300)):
+                        due = (not alerted and now - ev["t0"] >= ALERTS.get("min_seconds", 3)
+                               and cam.alerts and alert_hours_ok(now)
+                               and now - cam.last_alert >= ALERTS.get("cooldown", 300))
+                        # with the vision check on, it looks first and words the alert itself
+                        if (vision_client and not reviewed
+                                and now - ev["t0"] >= VISION.get("min_seconds", 3)
+                                and now - cam.last_review >= VISION.get("every", 20)
+                                and vision_budget_ok()):
+                            reviewed, cam.last_review = True, now
+                            if due:
+                                alerted, cam.last_alert = True, now
+                            loop.run_in_executor(None, review, cam, ev, due, loop)
+                        elif due:
                             alerted, cam.last_alert = True, now
                             loop.run_in_executor(None, send_alert, cam, ev)
                         if hit:
@@ -556,5 +684,12 @@ if "--test-alert" in sys.argv:
     for c in cams:
         send_alert(c, {"id": "latest-" + c.id, "t0": time.time()}, test=True)
         break
+elif "--test-vision" in sys.argv:
+    load()
+    for c in cams:
+        try:
+            print(c.id, classify([grab_frame(c)]) if vision_client else "vision is not configured")
+        except Exception as e:
+            print(c.id, "failed:", str(e)[:300])
 else:
     asyncio.run(main())

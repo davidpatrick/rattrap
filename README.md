@@ -23,6 +23,8 @@ camera that offers an RTSP stream.
 - **Motion detection** on each camera's low-res stream (plain frame
   differencing — a few percent of one CPU core per camera), with a thumbnail per
   event.
+- **Optional AI rodent check**: a vision model looks at each motion event and
+  flags the ones with an actual rat or mouse in view.
 - **Push alerts** through [Pushover](https://pushover.net), with the snapshot
   attached and a link that opens that moment in playback. Cooldown, minimum
   duration, active hours and per-camera on/off.
@@ -98,6 +100,33 @@ UTC); `null` means always. `url` is your site's public address, used for the
 ```bash
 docker compose exec rattrap python /opt/rattrap/rattrap.py --test-alert
 ```
+
+### Rodent check (optional)
+
+Add a `vision` block and every motion event is shown to a Claude vision model,
+which answers one question: is a rat or mouse actually in view? Events it says
+yes to are flagged as sightings (red on the timeline, counted under RATS) and
+alerted as "RAT on CAM 01"; everything else is still logged as motion, with a
+one-line description of what moved.
+
+```json
+"vision": {"api_key": "sk-ant-...", "model": "claude-opus-5-5",
+           "min_seconds": 3, "every": 20, "max_per_day": 200}
+```
+
+Each check sends two frames scaled to 1280 px (about 3,300 input tokens). It
+runs at most once per camera per `every` seconds and `max_per_day` times a day
+in total, so the cost is bounded. Smaller models are cheaper but, on night-vision
+footage of a baited trap, the smallest one reported rodents that were not there.
+`rat_cooldown` (60 s) spaces out rodent alerts; `rat_priority` sets their
+Pushover priority. Test with:
+
+```bash
+docker compose exec rattrap python /opt/rattrap/rattrap.py --test-vision
+```
+
+Frames leave your network for this check; leave the block out to keep
+everything local.
 
 ## Security — read before exposing this to the internet
 

@@ -15,15 +15,27 @@
       "src": "rtsp://USER:PASSWORD@{ip}:554/stream1",
       "sub": "rtsp://USER:PASSWORD@{ip}:554/stream2",
       "alerts": false,
-      "motion": {"min": 80}
+      "motion": {
+        "min": 80
+      }
     }
   ],
   "alerts": {
-    "pushover": {"token": "YOUR_PUSHOVER_APP_TOKEN", "user": "YOUR_PUSHOVER_USER_KEY"},
+    "pushover": {
+      "token": "YOUR_PUSHOVER_APP_TOKEN",
+      "user": "YOUR_PUSHOVER_USER_KEY"
+    },
     "cooldown": 300,
     "min_seconds": 3,
     "hours": null,
     "utc_offset": -8,
     "url": "https://cams.example.com"
+  },
+  "vision": {
+    "api_key": "YOUR_ANTHROPIC_API_KEY",
+    "model": "claude-opus-5-5",
+    "min_seconds": 3,
+    "every": 20,
+    "max_per_day": 200
   }
 }
