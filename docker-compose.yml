@@ -28,6 +28,6 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./web:/usr/share/nginx/html:ro
-      - ./recordings:/usr/share/nginx/html/clips:ro
+      - ./recordings:/clips:ro
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
