@@ -112,7 +112,7 @@ docker compose exec rattrap python /opt/rattrap/rattrap.py --test-alert
 
 Add a `vision` block and every motion event is shown to a Claude vision model,
 which answers one question: is a rat or mouse actually in view? Events it says
-yes to are flagged as sightings (red on the timeline, counted under RATS) and
+yes to are flagged as sightings (red on the timeline, counted under SIGHTINGS 24H) and
 alerted as "RAT on CAM 01"; everything else is still logged as motion, with a
 one-line description of what moved.
 
