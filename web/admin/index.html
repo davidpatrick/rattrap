@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>RATTRAP // ADMIN</title>
+<link rel="icon" type="image/png" sizes="32x32" href="../icons/favicon-32.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=VT323&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+  :root{--bg:#030603;--panel:#071009;--line:#0d2c1a;--grn:#34ff78;--grn-dim:#1b6b40;--grn-br:#8dffb4;--red:#ff4d47;--amber:#ffcf5a;--mut:#5f8370;
+    --pix:'VT323',ui-monospace,monospace;--mono:'Share Tech Mono',ui-monospace,Menlo,Consolas,monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--grn);font-family:var(--mono);font-size:14px;-webkit-text-size-adjust:100%}
+  .wrap{max-width:760px;margin:0 auto;padding:14px 14px 60px}
+  header{display:flex;align-items:baseline;gap:10px;border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:14px}
+  header .t{font-family:var(--pix);font-size:34px;letter-spacing:2px;color:var(--grn-br);text-shadow:0 0 12px #0f6}
+  header .s{color:var(--amber);letter-spacing:2px;font-size:12px}
+  header a{margin-left:auto;color:var(--mut);font-size:12px;letter-spacing:1px}
+  h2{font-family:var(--pix);font-weight:normal;font-size:24px;letter-spacing:3px;color:var(--grn-br);margin:26px 0 2px}
+  .sub{color:var(--mut);font-size:11.5px;letter-spacing:.5px;margin-bottom:10px}
+  .panel{border:1px solid var(--line);background:var(--panel);padding:12px;margin-bottom:10px}
+  input,select,textarea,button{font:inherit;color:var(--grn-br);background:#020402;border:1px solid var(--grn-dim);border-radius:0;padding:9px 10px;width:100%;font-size:16px}
+  textarea{min-height:58px;resize:vertical}
+  input:focus,select:focus,textarea:focus{outline:1px solid var(--grn)}
+  button{width:auto;cursor:pointer;letter-spacing:1.5px;font-size:13px;color:var(--grn);padding:10px 14px}
+  button:active{background:var(--grn-dim)}button:disabled{opacity:.45}
+  button.pri{background:var(--grn);color:#021;border-color:var(--grn)}button.warn{color:var(--red);border-color:#6b1b1b}
+  label{display:block;color:var(--mut);font-size:11px;letter-spacing:1.5px;margin:10px 0 4px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>.grow{flex:1;min-width:0}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .msg{font-size:12px;color:var(--mut);margin-top:8px;min-height:15px}.msg.bad{color:var(--red)}.msg.ok{color:var(--grn)}
+  .big{font-family:var(--pix);font-size:34px;color:var(--grn-br);line-height:1}
+  .bar{height:8px;background:#020402;border:1px solid var(--line);margin:8px 0 6px}.bar i{display:block;height:100%;background:var(--grn)}
+  .bar.warn i{background:var(--amber)}.bar.bad i{background:var(--red)}
+  .maps{display:grid;gap:8px}
+  .map{position:relative;border:1px solid var(--line);line-height:0}.map img{width:100%;display:block;filter:saturate(.7) brightness(.85)}
+  .map .lab{position:absolute;top:6px;left:8px;font-family:var(--pix);font-size:18px;line-height:1;color:var(--grn-br);text-shadow:0 0 4px #000}
+  .tb{position:absolute;border:1.5px solid var(--grn);line-height:1}.tb b{position:absolute;top:-1px;left:-1px;background:#000;color:var(--grn);font-family:var(--pix);font-weight:normal;font-size:17px;padding:0 4px}
+  .tb.sprung{border-color:var(--amber);border-style:dashed}.tb.sprung b{color:var(--amber)}.tb.caught{border-color:var(--red)}.tb.caught b{color:var(--red)}
+  .tb.unsure,.tb.missing{border-color:#aaa;border-style:dashed}.tb.unsure b,.tb.missing b{color:#aaa}.tb.sel{box-shadow:0 0 0 2px #fff}
+  .trap{border:1px solid var(--line);background:var(--panel);margin-bottom:8px}
+  .trap>.head{display:flex;align-items:center;gap:10px;padding:10px 12px;cursor:pointer}
+  .trap .id{font-family:var(--pix);font-size:24px;border:1px solid var(--grn);width:30px;text-align:center;line-height:1.1;color:var(--grn-br);flex:none}
+  .trap .nm{flex:1;min-width:0}.trap .nm small{display:block;color:var(--mut);font-size:11px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .st{font-size:11.5px;letter-spacing:1.5px;flex:none}.st.armed{color:var(--grn)}.st.sprung{color:var(--amber)}.st.caught{color:var(--red)}.st.unsure,.st.missing{color:var(--mut)}
+  .trap .body{display:none;padding:0 12px 12px;border-top:1px dashed var(--line)}.trap.open .body{display:block}
+  .prod{border-left:3px solid var(--amber);background:#020402;padding:9px 11px;margin-top:10px;font-size:12.5px;line-height:1.5;color:var(--grn-br)}
+  .prod b{color:var(--amber);font-weight:normal}.prod small{color:var(--mut);display:block;margin-top:4px}
+  .chips{display:flex;gap:6px;flex-wrap:wrap}.chips button{padding:7px 10px;font-size:12px}.chips button.on{background:var(--grn-dim);color:#fff;border-color:var(--grn)}
+  #gate{max-width:360px;margin:16vh auto 0}
+</style></head>
+<body><div class="wrap">
+<header><span class="t">RATTRAP</span><span class="s">ADMIN</span><a href="../">← SITE</a></header>
+
+<div id="gate" class="panel" style="display:none">
+  <label>ADMIN PASSWORD</label>
+  <form id="gf" class="row"><input class="grow" id="pw" type="password" autocomplete="current-password"><button class="pri">ENTER</button></form>
+  <div class="msg" id="gmsg"></div>
+</div>
+
+<div id="app" style="display:none">
+  <h2>CALIBRATION</h2><div class="sub">re-reads every trap's position and status from the cameras · do this after resetting or moving traps if it did not notice by itself</div>
+  <div class="panel">
+    <div class="maps" id="maps"></div>
+    <div class="row" style="margin-top:10px"><button class="pri" id="recal">RECALIBRATE NOW</button><span class="msg grow" id="rmsg" style="margin:0"></span></div>
+  </div>
+
+  <h2>TRAPS</h2><div class="sub" id="tsum">tap a trap to edit it</div>
+  <div id="traps"></div>
+
+  <h2>AI SPEND</h2><div class="sub">today, against the daily limit · tests are counted separately and never use the limit</div>
+  <div class="panel"><div class="row"><span class="big" id="usd">—</span><span class="grow" style="color:var(--mut);font-size:12px" id="usd2"></span></div>
+    <div class="bar" id="ubar"><i style="width:0"></i></div><div class="msg" id="umsg" style="margin:0"></div></div>
+
+  <div class="row" style="margin-top:26px"><button id="out">SIGN OUT</button></div>
+</div>
+</div>
+<script>
+(function(){
+  var $=function(i){return document.getElementById(i);},PW='',S=null,OPEN=null,DIRTY={},FOUND={};
+  try{PW=localStorage.getItem('rattrap_admin')||'';}catch(e){}
+  function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return'&#'+c.charCodeAt(0)+';';});}
+  function ago(t){var m=Math.round((Date.now()/1000-t)/60);return m<1?'just now':m<60?m+' min ago':m<2880?Math.round(m/60)+' h ago':Math.round(m/1440)+' days ago';}
+  function api(path,body){return fetch('api/'+path,{method:body?'POST':'GET',headers:{'Authorization':'Bearer '+PW,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,cache:'no-store'})
+    .then(function(r){return r.json().catch(function(){return {error:'the service did not answer ('+r.status+')'};}).then(function(j){j._code=r.status;return j;});});}
+  function gate(msg){$('app').style.display='none';$('gate').style.display='block';$('gmsg').textContent=msg||'';$('gmsg').className='msg'+(msg?' bad':'');$('pw').focus();}
+  $('gf').onsubmit=function(e){e.preventDefault();PW=$('pw').value;load(true);};
+  $('out').onclick=function(){PW='';try{localStorage.removeItem('rattrap_admin');}catch(e){}$('pw').value='';gate();};
+  function load(first){if(!PW)return gate();
+    api('state').then(function(j){if(j._code!==200){if(j._code===401||j._code===403){try{localStorage.removeItem('rattrap_admin');}catch(e){}return gate(first||j._code===403?j.error:'');}return;}
+      try{localStorage.setItem('rattrap_admin',PW);}catch(e){}
+      S=j;$('gate').style.display='none';$('app').style.display='block';render();}).catch(function(){if(first)gate('cannot reach the service');});}
+  var TYPES=['snap','cage','tube','bait_station','glue','other'],STAT=['armed','sprung','caught','unsure','missing'];
+  var BAITS=['peanut butter','hazelnut spread','bacon','cheese','nuts / seeds','dried fruit','pet food','nesting material','none'];
+  function render(){
+    /* maps */
+    var h='';S.cams.forEach(function(c){var b='';S.traps.forEach(function(t){var v=t.views&&t.views[c.id];if(!v)return;
+        b+='<div class="tb '+esc(t.status||'armed')+(OPEN===t.id?' sel':'')+'" data-id="'+esc(t.id)+'" style="left:'+v[0]*100+'%;top:'+v[1]*100+'%;width:'+(v[2]-v[0])*100+'%;height:'+(v[3]-v[1])*100+'%"><b>'+esc(t.id)+'</b></div>';});
+      h+='<div class="map"><img src="../clips/thumbs/latest-'+esc(c.id)+'.jpg?'+Math.floor(Date.now()/30000)+'" alt=""><span class="lab">'+esc(c.label)+(c.online?'':' · OFFLINE')+(c.servicing?' · BEING SERVICED':'')+'</span>'+b+'</div>';});
+    $('maps').innerHTML=h;
+    [].forEach.call(document.querySelectorAll('.tb'),function(e){e.onclick=function(){OPEN=e.dataset.id;render();var el=document.querySelector('.trap.open');if(el)el.scrollIntoView({behavior:'smooth',block:'center'});};});
+    /* traps */
+    var ar=S.traps.filter(function(t){return (t.status||'armed')==='armed';}).length;
+    $('tsum').textContent=ar+' of '+S.traps.length+' armed · tap a trap to edit it';
+    h='';S.traps.forEach(function(t){var d=DIRTY[t.id]||{},p=FOUND[t.id]||t.product,st=t.status||'armed';
+      var val=function(k){return esc(k in d?d[k]:(t[k]||''));};
+      h+='<div class="trap'+(OPEN===t.id?' open':'')+'" data-id="'+esc(t.id)+'"><div class="head"><span class="id">'+esc(t.id)+'</span><span class="nm">'+esc(t.name||'trap')
+        +'<small>'+(t.bait?'bait: '+esc(t.bait)+(t.baited_at?' · '+ago(t.baited_at):''):'no bait recorded')+(t.product&&t.product.name?' · '+esc(t.product.name):'')+'</small></span>'
+        +'<span class="st '+esc(st)+'">'+esc(st.toUpperCase())+(t.since&&st!=='armed'?'<br><small style="color:var(--mut)">'+ago(t.since)+'</small>':'')+'</span></div>';
+      if(OPEN===t.id){
+        h+='<div class="body"><label>NAME</label><input data-k="name" value="'+val('name')+'" maxlength="60">'
+          +'<div class="two"><div><label>TYPE</label><select data-k="type">'+TYPES.map(function(x){return '<option'+((d.type||t.type)===x?' selected':'')+'>'+x+'</option>';}).join('')+'</select></div>'
+          +'<div><label>STATUS</label><select data-k="status">'+STAT.map(function(x){return '<option'+((d.status||st)===x?' selected':'')+'>'+x+'</option>';}).join('')+'</select></div></div>'
+          +'<label>BAIT</label><input data-k="bait" value="'+val('bait')+'" maxlength="80" placeholder="what is on it now"><div class="chips" style="margin-top:6px">'
+          +BAITS.map(function(b){return '<button type="button" data-bait="'+esc(b)+'"'+((('bait' in d?d.bait:t.bait)||'')===b?' class="on"':'')+'>'+esc(b)+'</button>';}).join('')+'</div>'
+          +'<label>NOTES</label><textarea data-k="notes" maxlength="300" placeholder="anything worth remembering about this trap">'+val('notes')+'</textarea>'
+          +'<label>PRODUCT LINK (AMAZON, LOWE&#39;S, HOME DEPOT…)</label><div class="row"><input class="grow" data-k="url" value="'+val('url')+'" maxlength="600" inputmode="url" placeholder="https://"><button type="button" data-act="look">LOOK UP</button></div>'
+          +(p?'<div class="prod"><b>'+esc(p.name)+'</b>'+(p.brand?' · '+esc(p.brand):'')+'<br>'+esc(p.type)+' · for '+esc(p.target)+(p.long_side_cm?' · '+esc(p.long_side_cm)+' cm':'')+(p.reusable!=='unknown'?' · '+(p.reusable==='yes'?'reusable':'single use'):'')
+            +(p.mechanism?'<br>'+esc(p.mechanism):'')+(p.bait_tips?'<br><b>Bait:</b> '+esc(p.bait_tips):'')+(p.placement_tips?'<br><b>Placement:</b> '+esc(p.placement_tips):'')
+            +'<small>'+(p.source==='page'?'read from the product page':p.source==='search'?'the page would not load; found by searching for the product':'worked out from the link text only; check it')+(FOUND[t.id]?' · not saved yet':'')+'</small></div>':'')
+          +'<div class="row" style="margin-top:12px"><button class="pri" data-act="save">SAVE</button><span class="msg grow" style="margin:0" data-msg></span><button class="warn" data-act="del">REMOVE TRAP</button></div></div>';}
+      h+='</div>';});
+    $('traps').innerHTML=h||'<div class="panel" style="color:var(--mut)">No traps mapped yet. Press RECALIBRATE NOW and the cameras will find them.</div>';
+    [].forEach.call(document.querySelectorAll('.trap'),function(el){var id=el.dataset.id;
+      el.querySelector('.head').onclick=function(){OPEN=OPEN===id?null:id;render();};
+      [].forEach.call(el.querySelectorAll('[data-k]'),function(i){i.oninput=i.onchange=function(){(DIRTY[id]=DIRTY[id]||{})[i.dataset.k]=i.value;};});
+      [].forEach.call(el.querySelectorAll('[data-bait]'),function(b){b.onclick=function(){(DIRTY[id]=DIRTY[id]||{}).bait=b.dataset.bait;render();};});
+      var msg=el.querySelector('[data-msg]'),say=function(t,c){if(msg){msg.textContent=t;msg.className='msg grow '+(c||'');}};
+      [].forEach.call(el.querySelectorAll('[data-act]'),function(b){b.onclick=function(){var a=b.dataset.act,d=DIRTY[id]||{};
+        if(a==='look'){var u=(el.querySelector('[data-k=url]').value||'').trim();if(!/^https?:\/\//.test(u))return say('paste the full link first','bad');
+          b.disabled=true;say('looking the product up… this takes up to a minute');
+          api('product',{url:u}).then(function(j){b.disabled=false;if(j._code!==200||!j.found)return say(j.error||'could not work out what product that is','bad');
+            delete j._code;FOUND[id]=j;var dd=DIRTY[id]=DIRTY[id]||{};dd.url=u;if(TYPES.indexOf(j.type)>=0)dd.type=j.type;render();});}
+        if(a==='save'){var body={id:id};for(var k in d)body[k]=d[k];if(FOUND[id])body.product=FOUND[id];b.disabled=true;
+          api('trap',body).then(function(j){b.disabled=false;if(j._code!==200)return say(j.error||'not saved','bad');delete DIRTY[id];delete FOUND[id];S.traps=j.traps;render();
+            var m=document.querySelector('.trap.open [data-msg]');if(m){m.textContent='saved';m.className='msg grow ok';}});}
+        if(a==='del'){if(!confirm('Remove trap '+id+' from the map? Its history stays.'))return;
+          api('trap',{id:id,'delete':true}).then(function(j){if(j._code===200){S.traps=j.traps;OPEN=null;render();}else say(j.error||'not removed','bad');});}
+      };});});
+    /* spend */
+    var sp=S.spend,pct=Math.min(100,sp.usd/sp.limit*100);$('usd').textContent='$'+sp.usd.toFixed(2);$('usd2').textContent='of $'+sp.limit.toFixed(2)+' daily limit · '+sp.checks+' checks';
+    $('ubar').className='bar'+(pct>=100?' bad':pct>=80?' warn':'');$('ubar').firstChild.style.width=pct+'%';
+    var hs=Object.keys(sp.history||{}).sort().slice(-7).map(function(k){return k.slice(5)+' $'+sp.history[k].usd.toFixed(2);});
+    $('umsg').textContent=(sp.tests_usd?'tests: $'+sp.tests_usd.toFixed(2)+(sp.tests_day===sp.day?' today':' on '+sp.tests_day)+' (not counted)':'no test spend')+(hs.length?' · last days: '+hs.join(', '):'');
+  }
+  $('recal').onclick=function(){var b=this;b.disabled=true;api('recalibrate',{}).then(function(j){$('rmsg').textContent=j.note||j.error||'';$('rmsg').className='msg grow '+(j._code===200?'ok':'bad');setTimeout(function(){b.disabled=false;},60000);});};
+  setInterval(function(){if(S&&!Object.keys(DIRTY).length&&!Object.keys(FOUND).length)load();},30000);
+  load();
+})();
+</script>
+</body></html>

@@ -241,6 +241,26 @@ The INTEL tab shows "N of M traps armed", a status per trap on the scoreboard,
 and the status as the colour of each trap's outline on the map; the morning
 report carries the same line.
 
+### Admin panel
+
+`/admin/` is a password-protected page for the things a visitor should not be
+able to do. Set `admin.password` in `cams.json`; with none set the panel is
+off. The password is checked by the service on every request, and five wrong
+tries lock it for a minute.
+
+- **Recalibrate now**, with both camera views and each trap's outline.
+- **Per trap:** name, type, status override, the bait on it (and when it was
+  put on), notes, and a product link. *Look up* has the model read the shop
+  page (Amazon, Lowe's, Home Depot...) or, when the shop blocks it, search for
+  the product named in the link; it fills in what the trap is, what it is for,
+  its size and the maker's bait and placement advice, and says which of those
+  routes it used. The bait is passed to the trap watch and the daily advice,
+  and recorded with each catch.
+- **AI spend** today against the limit.
+
+Test runs (`RATTRAP_TEST=1`, or any `--test-*` command) are tallied in
+`vision-usage-tests.json` and never count against the daily limit.
+
 ### Kill board
 
 Catches are kept for good in `recordings/sightings.json`. The INTEL tab opens

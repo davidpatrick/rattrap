@@ -114,7 +114,11 @@ ALERTS = {}
 #  "trap_watch": true, "trap_every": 300, "trap_min_px": 60, "price": [in, out] per million tokens}
 VISION = {}
 vision_client = None
-USAGE = os.path.join(APP, "vision-usage.json")
+# Test runs (RATTRAP_TEST=1, or any --test-* / --map-traps command) keep their own tally,
+# so trying things out never eats into the daily limit.
+TESTING = bool(os.environ.get("RATTRAP_TEST")) or any(a.startswith("--test") or a == "--map-traps" for a in sys.argv)
+USAGE = os.path.join(APP, "vision-usage-tests.json" if TESTING else "vision-usage.json")
+ADMIN = {}
 # what the vision checks have used: today (local day), since the last morning report, and a short history
 usage = {"day": None, "checks": 0, "in": 0, "out": 0, "usd": 0.0, "warned": False,
          "report_day": None, "since": {"checks": 0, "usd": 0.0}, "history": {}}
@@ -152,9 +156,10 @@ last_sweep = -1e9
 
 # ---------------------------------------------------------------- persistence
 def load():
-    global cams, events, ALERTS, VISION, vision_client
+    global cams, events, ALERTS, VISION, ADMIN, vision_client
     cfg = json.load(open(CFG))
     ALERTS = cfg.get("alerts") or {}
+    ADMIN = cfg.get("admin") or {}
     VISION = cfg.get("vision") or {}
     if VISION.get("api_key") and VISION.get("enabled", True):
         try:
@@ -497,6 +502,7 @@ def trap_text(cam_id):
         x0, y0, x1, y1 = t["views"][cam_id]
         out.append(f"{t['id']}: {t.get('name', 'trap')}"
                    + (f" ({t['status']})" if t.get("status") else "")
+                   + (f" [bait: {t['bait']}]" if t.get("bait") else "")
                    + f" at x {int(x0 * FW)}-{int(x1 * FW)}, y {int(y0 * FH)}-{int(y1 * FH)}")
     return ("Traps in this view (pixel boxes on these %dx%d frames): " % (FW, FH) + "; ".join(out) + ". ") if out else ""
 
@@ -604,7 +610,8 @@ def intel_stats(arch, since):
         else:
             res, tone = "no data yet", "mut"
         st["traps"].append({"id": t["id"], "name": t.get("name", "trap"), "cams": sorted(t["views"]),
-                            "status": t.get("status"), "since": t.get("since"),
+                            "status": t.get("status"), "since": t.get("since"), "bait": t.get("bait"),
+                            "baited_at": t.get("baited_at"), "product": (t.get("product") or {}).get("name"),
                             "passes": passes, "touched": touched,
                             "closest_cm": None if closest is None or not cm else int(round(closest * cm / 5.0) * 5),
                             "result": res, "tone": tone})
@@ -622,11 +629,13 @@ def kills(arch, now):
     sights = [t for t, _, _ in seen]
     names = {t["id"]: t.get("name", "trap") for t in traps()}
     out, prev = [], 0.0
+    baits = {t["id"]: t.get("bait") for t in traps()}
     for e in sorted((e for e in arch if e.get("caught")), key=lambda e: e["t0"]):
         before = [t for t in sights if prev < t <= e["t0"]]
         trap = (e.get("ai") or {}).get("trap")
         out.append({"id": e["id"], "cam": e["cam"], "t": e["t0"], "trap": trap, "trap_name": names.get(trap),
                     "desc": (e.get("ai") or {}).get("desc", ""), "sightings_before": len(before),
+                    "bait": (e.get("ai") or {}).get("bait") or baits.get(trap),
                     "first_seen": before[0] if before else None})
         prev = e["t0"]
     # sightings after the last catch: is there another one?
@@ -1669,6 +1678,146 @@ def audience():
             "total": len(last)}
 
 
+# --------------------------------------------------------------------- admin
+PRODUCT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "found": {"type": "boolean"},
+        "source": {"type": "string", "enum": ["page", "search", "name_only"]},
+        "name": {"type": "string"}, "brand": {"type": "string"},
+        "type": {"type": "string", "enum": ["snap", "cage", "tube", "bait_station", "glue", "other"]},
+        "target": {"type": "string", "enum": ["rat", "mouse", "both", "unknown"]},
+        "mechanism": {"type": "string"},
+        "long_side_cm": {"type": "number"},
+        "reusable": {"type": "string", "enum": ["yes", "no", "unknown"]},
+        "kills": {"type": "string", "enum": ["yes", "no", "unknown"]},
+        "bait_tips": {"type": "string"}, "placement_tips": {"type": "string"},
+    },
+    "required": ["found", "source", "name", "brand", "type", "target", "mechanism", "long_side_cm",
+                 "reusable", "kills", "bait_tips", "placement_tips"],
+    "additionalProperties": False,
+}
+
+
+def product_lookup(url):
+    """Details of a trap from its shop page. The model fetches the page itself (shops block
+    plain scripts); if it cannot, it searches for the product named in the link."""
+    if not re.match(r"https?://[\w.-]+/", url) or len(url) > 600:
+        raise ValueError("that does not look like a web link")
+    prompt = (f"This is a shop link to a rodent trap or bait product: {url}\n"
+              "Fetch the page. If it will not load, work out the product from the words and codes in the link "
+              "and search the web for it. Then describe the product. `source`: `page` if you read the product "
+              "page, `search` if you found it by searching, `name_only` if you could only go by the link text. "
+              "`found` false if you cannot tell what product it is. `long_side_cm`: the trap's longest side in "
+              "centimetres (0 if unknown). `mechanism`: under 12 words. `bait_tips` and `placement_tips`: one "
+              "sentence each, from the maker's instructions where you have them. Say nothing you did not find.")
+    msgs = [{"role": "user", "content": prompt}]
+    client = vision_client.with_options(timeout=150.0)
+    for _ in range(4):
+        r = client.messages.create(
+            model=VISION.get("model", "claude-sonnet-5-5"), max_tokens=3000, messages=msgs,
+            tools=[{"type": "web_fetch_20260318", "name": "web_fetch", "max_uses": 3},
+                   {"type": "web_search_20260318", "name": "web_search", "max_uses": 3}],
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": PRODUCT_SCHEMA}})
+        pin, pout = PRICES.get(VISION.get("model", "claude-sonnet-5-5"), PRICES["claude-sonnet-5-5"])
+        usage_roll()
+        usage["usd"] = round(usage["usd"] + (r.usage.input_tokens * pin + r.usage.output_tokens * pout) / 1e6, 5)
+        save_usage()
+        if r.stop_reason == "pause_turn":
+            msgs.append({"role": "assistant", "content": r.content})
+            continue
+        break
+    if r.stop_reason != "end_turn":
+        raise RuntimeError(f"stopped: {r.stop_reason}")
+    out = json.loads([b.text for b in r.content if b.type == "text"][-1])
+    out["url"] = url
+    return out
+
+
+TRAP_FIELDS = {"name": 60, "type": 20, "bait": 80, "notes": 300, "url": 600}
+STATUSES = ("armed", "sprung", "caught", "unsure", "missing")
+bad_logins = []
+
+
+def admin_ok(head):
+    """True if the request carries the admin password. Five wrong tries lock it for a minute."""
+    pw = ADMIN.get("password")
+    now = time.time()
+    bad_logins[:] = [t for t in bad_logins if now - t < 60]
+    if not pw or len(bad_logins) >= 5:
+        return False
+    m = re.search(rb"\r\nauthorization: *bearer +([^\r\n]+)", head, re.I)
+    import hmac
+    if m and hmac.compare_digest(m.group(1).strip(), pw.encode()):
+        return True
+    bad_logins.append(now)
+    return False
+
+
+def admin_state():
+    usage_roll()
+    tests = load_json(os.path.join(APP, "vision-usage-tests.json"), {})
+    return {"traps": traps(), "cams": [{"id": c.id, "label": c.label, "online": c.online,
+                                        "servicing": bool(c.service_t0), "caught": bool(c.caught_at)} for c in cams],
+            "spend": {"day": usage["day"], "usd": usage["usd"], "checks": usage["checks"],
+                      "limit": VISION.get("max_usd_per_day", 1.0), "history": usage.get("history", {}),
+                      "tests_usd": tests.get("usd", 0), "tests_day": tests.get("day")},
+            "vision": bool(vision_client), "jobs": len(track_jobs)}
+
+
+async def admin(path, head, body, loop):
+    """The admin API: (status code, dict)."""
+    if not ADMIN.get("password"):
+        return 403, {"error": "no admin password is set in cams.json"}
+    if not admin_ok(head):
+        return 401, {"error": "wrong password" if len(bad_logins) < 5 else "too many tries; wait a minute"}
+    try:
+        req = json.loads(body) if body else {}
+    except ValueError:
+        return 400, {"error": "bad request"}
+    if path == "/_admin/state":
+        return 200, admin_state()
+    if path == "/_admin/recalibrate":
+        open(os.path.join(APP, "recalibrate"), "w").close()
+        return 200, {"ok": True, "note": "recalibrating; allow up to six minutes for the footage to be written"}
+    if path == "/_admin/product":
+        if not vision_client:
+            return 400, {"error": "the AI key is not configured"}
+        try:
+            return 200, await loop.run_in_executor(None, product_lookup, str(req.get("url", "")).strip())
+        except Exception as e:
+            return 502, {"error": str(e)[:200]}
+    if path == "/_admin/trap":
+        data = load_json(TRAPS, {"traps": []})
+        t = next((t for t in data["traps"] if t["id"] == req.get("id")), None)
+        if t is None:
+            return 404, {"error": "no such trap"}
+        if req.get("delete"):
+            data["traps"].remove(t)
+        else:
+            now = time.time()
+            for k, n in TRAP_FIELDS.items():
+                if k in req:
+                    v = str(req[k] or "").strip()[:n]
+                    if k == "bait" and v != t.get("bait", ""):
+                        t["baited_at"] = round(now, 1)
+                    if v or k in t:
+                        t[k] = v
+            if req.get("status") in STATUSES and req["status"] != t.get("status"):
+                t["status"], t["since"] = req["status"], round(now, 1)
+            if isinstance(req.get("product"), dict):
+                t["product"] = {k: req["product"].get(k) for k in PRODUCT_SCHEMA["properties"]}
+                cm = req["product"].get("long_side_cm")
+                if isinstance(cm, (int, float)) and 3 <= cm <= 150:
+                    t["cm"] = round(cm, 1)
+            elif req.get("product") is None and "product" in req:
+                t.pop("product", None)
+        save_json(TRAPS, data)
+        loop.run_in_executor(None, build_intel)
+        return 200, {"ok": True, "traps": data["traps"]}
+    return 404, {"error": "not found"}
+
+
 def status():
     return {"now": time.time(), "audience": audience(), "cams": [
         {"id": c.id, "label": c.label, "online": c.online, "since": c.since,
@@ -1681,6 +1830,16 @@ async def http(r, w):
         head = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 5)
         target = head.split(b" ", 2)[1:2]
         path, _, query = (target[0].decode("latin1") if target else "").partition("?")
+        if path.startswith("/_admin/"):
+            m = re.search(rb"\r\ncontent-length: *(\d+)", head, re.I)
+            n = min(int(m.group(1)), 20000) if m else 0
+            body = await asyncio.wait_for(r.readexactly(n), 10) if n else b""
+            code, out = await admin(path, head, body, asyncio.get_running_loop())
+            out = json.dumps(out).encode()
+            w.write(b"HTTP/1.1 %d X\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n"
+                    b"Connection: close\r\nContent-Length: %d\r\n\r\n" % (code, len(out)) + out)
+            await w.drain()
+            return
         ok = path == "/_status"
         # the page sends ?v=<its random id> while it is on screen
         m = re.fullmatch(r"v=([a-f0-9]{16})", query)
