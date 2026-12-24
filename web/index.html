@@ -217,6 +217,7 @@
   .evbar button{font-family:var(--mono);font-size:11px;letter-spacing:1px;padding:6px 9px;background:var(--panel);border:1px solid var(--grn-dim);color:var(--mut);cursor:pointer}
   .evbar button.sel{color:#eaffef;border-color:var(--grn);background:#10301d}
   #events{max-height:none;overflow:visible}
+  .evrow.cur{outline:1px solid var(--grn);background:#10301d}.evrow.sndrow{border-left-color:#7fd4ff}.tl-snd{background:#7fd4ff!important;box-shadow:0 0 6px #7fd4ff}.tl-snd:after{border-top-color:#7fd4ff!important}
   .evday{font-size:11px;color:var(--mut);letter-spacing:2px;margin:12px 0 6px;border-bottom:1px solid var(--line);padding-bottom:4px}
   .evrow img{width:96px;height:54px}
   .evrow .tm{min-width:74px;font-family:var(--pix);font-size:19px}
@@ -307,9 +308,8 @@
   <div class="tabs">
     <div class="tab sel" data-t="live">▸ LIVE</div>
     <div class="tab" data-t="playback">◂▸ PLAYBACK</div>
-    <div class="tab" data-t="events">▸ EVENTS <span class="cnt" id="evcnt"></span></div>
     <div class="tab" data-t="intel">▸ INTEL</div>
-    <div class="sight" id="sightCount">RATS: 0</div>
+    <div class="sight" id="sightCount" title="rodent sightings in the last 24 hours; one animal can be seen many times">SIGHTINGS 24H: 0</div>
   </div>
 
   <div id="playback">
@@ -329,7 +329,7 @@
       <div class="tl-tip" id="tltip"></div>
       <div class="timeline" id="timeline"></div>
     </div>
-    <div class="legend"><span><i style="background:var(--grn-dim)"></i>RECORDED</span><span><i style="background:var(--amber)"></i>MOTION</span><span><i style="background:var(--red)"></i>SIGHTING</span><span>DRAG TO SCRUB</span></div>
+    <div class="legend"><span><i style="background:var(--grn-dim)"></i>RECORDED</span><span><i style="background:var(--amber)"></i>MOTION</span><span><i style="background:var(--red)"></i>SIGHTING</span><span><i style="background:#7fd4ff"></i>SOUND</span><span>DRAG TO SCRUB</span></div>
     <div class="pbrow">
       <button id="pbevprev" title="previous event">◂◂ EVENT</button>
       <button data-skip="-10">−10s</button>
@@ -340,6 +340,12 @@
       <span class="sp"></span>
       <button id="pblatest" title="newest recorded footage">LATEST ▸|</button>
       <button id="pblive">● LIVE</button>
+    </div>
+    <div id="evwrap">
+      <h3 class="inh" style="margin-top:20px">EVENTS <span class="cnt" id="evcnt"></span></h3>
+      <div class="insub">tap one to play it above</div>
+      <div class="evbar" id="evbar"></div>
+      <div id="events" style="display:block;margin-top:0"></div>
     </div>
   </div>
 
@@ -356,10 +362,6 @@
     <h3 class="inh">SUGGESTED CHANGES</h3><div class="inadv" id="inadv"></div>
     <h3 class="inh">HIGHLIGHTS</h3><div class="insub">confirmed visits, newest first · tap to replay</div>
     <div class="inreel" id="inreel"></div>
-  </div>
-  <div id="evwrap" style="display:none">
-    <div class="evbar" id="evbar"></div>
-    <div id="events" style="display:block;margin-top:0"></div>
   </div>
 
   <footer>
@@ -557,7 +559,7 @@
 
   /* ---------- sightings: motion events the vision check flagged as a rodent ---------- */
   function esc(x){return String(x).replace(/[&<>"']/g,function(c){return'&#'+c.charCodeAt(0)+';';});}
-  function renderSight(){$('sightCount').textContent='RATS: '+(typeof EV==='undefined'||!EV?[]:EV).filter(function(e){return e.rat;}).length;}
+  function renderSight(){var d=Date.now()-86400000;$('sightCount').textContent='SIGHTINGS 24H: '+(typeof EV==='undefined'||!EV?[]:EV).filter(function(e){return e.rat&&e.kind==='motion'&&e.t0>=d;}).length;}
 
   /* ---------- recordings index + motion events ---------- */
   var CL={},EV=[],dataAt=0;
@@ -575,10 +577,10 @@
             c.live=i===arr.length-1&&t-c.mt<30000;
             c.end=c.live?t:Math.min(nx,c.mt>c.start?c.mt:nx);if(!isFinite(c.end))c.end=c.start+300000;});}
         CL=cl;}
-      EV=(res[1]||[]).map(function(e){return{id:e.id,cam:e.cam,t0:e.t0*1000,t1:e.t1?e.t1*1000:null,peak:e.peak||0,ai:e.ai||null,rat:!!e.rat,kind:e.kind||'motion',caught:!!e.caught};}).sort(function(x,y){return x.t0-y.t0;});
+      EV=(res[1]||[]).map(function(e){return{id:e.id,cam:e.cam,t0:e.t0*1000,t1:e.t1?e.t1*1000:null,peak:e.peak||0,ai:e.ai||null,rat:!!e.rat,kind:e.kind||'motion',caught:!!e.caught,heard:!!e.heard};}).sort(function(x,y){return x.t0-y.t0;});
       dataAt=Date.now();renderSight();
       var day=t-86400000,n=EV.filter(function(e){return e.t0>=day;}).length;$('evcnt').textContent=n?'('+n+')':'';
-      renderTL();if(curTab()==='events')renderEvents();});}
+      renderTL();if(curTab()==='playback')renderEvents();});}
   setInterval(function(){if(!document.hidden&&curTab()!=='live')refreshData();},30000);
   function clips(){return CL[pbCam]||[];}
   var BAD={};
@@ -634,9 +636,10 @@
     var runs=[],cs=clips();cs.forEach(function(c){var r=runs[runs.length-1];if(r&&!c.live&&!r.live&&c.start-r.end<4000)r.end=c.end;else runs.push({start:c.start,end:c.end,live:c.live});});
     runs.forEach(function(r){if(r.end<a||r.start>b)return;var x0=Math.max(0,fx(r.start)),x1=Math.min(100,fx(r.end));
       h+='<div class="tl-rec'+(r.live?' wr':'')+'" style="left:'+x0+'%;width:'+(x1-x0)+'%"'+(r.live?' title="still recording — playable when this segment closes"':'')+'></div>';});
-    EV.forEach(function(e){if(e.cam!==pbCam)return;var e1=e.t1||now();if(e1<a||e.t0>b)return;var x0=Math.max(0,fx(e.t0)),x1=Math.min(100,fx(e1));
+    EV.forEach(function(e){if(e.cam!==pbCam||e.kind!=='motion')return;var e1=e.t1||now();if(e1<a||e.t0>b)return;var x0=Math.max(0,fx(e.t0)),x1=Math.min(100,fx(e1));
       h+='<div class="tl-mot" style="left:'+x0+'%;width:'+(x1-x0)+'%"></div>';});
     EV.forEach(function(e){if(e.rat&&e.cam===pbCam&&e.t0>=a&&e.t0<=b)h+='<div class="tl-sight" style="left:'+fx(e.t0)+'%"></div>';});
+    EV.forEach(function(e){if((e.kind==='sound'||e.heard)&&e.t0>=a&&e.t0<=b)h+='<div class="tl-sight tl-snd" style="left:'+fx(e.t0)+'%"></div>';});
     var n=now();if(n<b)h+='<div class="tl-future" style="left:'+Math.max(0,fx(n))+'%;right:0"></div>';
     h+='<div class="tl-ghost" id="tlghost"></div><div class="tl-head" id="tlhead"></div>';
     tl.innerHTML=h;moveHead();
@@ -677,21 +680,23 @@
   /* ---------- events: motion + sightings, newest first ---------- */
   var evFilter='all';
   function buildEvBar(){var bar=$('evbar');bar.innerHTML='';
-    [['all','ALL'],['motion','MOTION'],['sight','SIGHTINGS']].forEach(function(f){var b=document.createElement('button');b.textContent=f[1];b.classList.toggle('sel',evFilter===f[0]);
+    [['all','ALL'],['motion','MOTION'],['sight','SIGHTINGS'],['sound','SOUNDS'],['trap','TRAPS']].forEach(function(f){var b=document.createElement('button');b.textContent=f[1];b.classList.toggle('sel',evFilter===f[0]);
       b.onclick=function(){evFilter=f[0];buildEvBar();renderEvents();};bar.appendChild(b);});}
-  function jump(cam,t){if(cam&&CL[cam]){pbCam=cam;}pbInit=true;goTab('playback');refreshData().then(function(){buildPbCams();if(viewSpan===86400000)viewSpan=3600000;viewStart=t-viewSpan/2;seek(t-3000);});}
+  function jump(cam,t){if(cam&&CL[cam]){pbCam=cam;}pbInit=true;if(curTab()!=='playback')goTab('playback');evSel=t;refreshData().then(function(){buildPbCams();if(viewSpan===86400000)viewSpan=3600000;viewStart=t-viewSpan/2;seek(t-3000);var w=pbV.getBoundingClientRect();if(w.top<0||w.bottom>innerHeight)pbV.scrollIntoView({behavior:'smooth',block:'start'});});}
+  var evSel=0;
+  function evMatch(e){return evFilter==='all'||(evFilter==='sight'?e.rat&&e.kind==='motion':evFilter==='sound'?(e.kind==='sound'||e.heard):evFilter==='trap'?e.kind==='trap':e.kind==='motion'&&!e.rat);}
   function renderEvents(){var box=$('events'),rows=[],n=now();
-    EV.forEach(function(e){if(evFilter==='all'||(evFilter==='sight'?e.rat:!e.rat))rows.push({t:e.t0,kind:'m',e:e});});
+    EV.forEach(function(e){if(evMatch(e))rows.push({t:e.t0,kind:'m',e:e});});
     rows.sort(function(x,y){return y.t-x.t;});
-    if(!rows.length){box.innerHTML='<div class="evempty">'+(evFilter==='sight'?'no rats detected yet. Every motion event is checked for rodents automatically.':'no motion detected in the last 7 days. The motion sensor watches every camera around the clock.')+'</div>';return;}
+    if(!rows.length){box.innerHTML='<div class="evempty">'+(evFilter==='sight'?'no rats detected yet. Every motion event is checked for rodents automatically.':evFilter==='sound'?'no loud snaps heard yet. The cameras listen for a trap firing.':evFilter==='trap'?'no trap changes seen yet.':'no motion detected in the last 7 days. The motion sensor watches every camera around the clock.')+'</div>';return;}
     box.innerHTML='';var lastDay=null,shown=0;
     rows.slice(0,400).forEach(function(r){var d=new Date(r.t),dk=midnight(r.t);
       if(dk!==lastDay){lastDay=dk;var hd=document.createElement('div');hd.className='evday';hd.textContent=(dk===midnight(n)?'TODAY · ':dk===midnight(n-86400000)?'YESTERDAY · ':'')+dayLabel(d);box.appendChild(hd);}
       var row=document.createElement('div');
-      if(r.kind==='m'){var e=r.e,on=!e.t1,len=((e.t1||n)-e.t0)/1000;row.className=e.rat?'evrow sightrow':'evrow motrow';var what=e.ai?'<br><span class="ai">'+esc(e.ai.desc)+'</span>':'';
+      if(r.kind==='m'){var e=r.e,on=!e.t1,len=((e.t1||n)-e.t0)/1000;row.className=(e.rat?'evrow sightrow':e.kind==='sound'?'evrow sndrow':'evrow motrow')+(e.t0===evSel?' cur':'');var what=e.ai?'<br><span class="ai">'+esc(e.ai.desc)+'</span>':'';
         row.innerHTML='<img loading="lazy" alt="" src="clips/thumbs/'+e.id+'.jpg" onerror="this.style.visibility=\'hidden\'">'+
-          '<span class="tm">'+hms(d)+'</span><span class="mt"><b>'+(e.caught?'RAT CAUGHT':e.kind==='trap'?(e.ai&&e.ai.subject==='trap_sprung_empty'?'TRAP SPRUNG':'TRAP CHANGE'):e.rat?'RAT DETECTED':'MOTION')+'</b> · '+camLabel(e.cam)+what+'<br>'+(e.kind==='trap'?'':on?'<span class="now">● HAPPENING NOW</span>':shortDur(len)+' <span class="pk" title="how much of the frame moved"><i style="width:'+Math.min(100,e.peak*12)+'%"></i></span>')+'</span><span class="dur">▸ replay</span>';
-        row.onclick=function(){if(on){goTab('live');selectCam(e.cam);}else jump(e.cam,e.t0);};}
+          '<span class="tm">'+hms(d)+'</span><span class="mt"><b>'+(e.caught?'RAT CAUGHT':e.kind==='trap'?(e.ai&&e.ai.subject==='trap_sprung_empty'?'TRAP SPRUNG':'TRAP CHANGE'):e.kind==='sound'?'LOUD SNAP HEARD':e.rat?'RAT DETECTED':'MOTION')+(e.heard?' · HEARD':'')+'</b> · '+camLabel(e.cam)+what+'<br>'+(e.kind!=='motion'?'':on?'<span class="now">● HAPPENING NOW</span>':shortDur(len)+' <span class="pk" title="how much of the frame moved"><i style="width:'+Math.min(100,e.peak*12)+'%"></i></span>')+'</span><span class="dur">▸ replay</span>';
+        row.onclick=function(){if(on&&e.kind==='motion'){goTab('live');selectCam(e.cam);}else{jump(e.cam,e.t0);renderEvents();}};}
       box.appendChild(row);shown++;});
     if(rows.length>shown){var more=document.createElement('div');more.className='evempty';more.textContent='showing the newest '+shown+' of '+rows.length+' events';box.appendChild(more);}}
 
@@ -770,11 +775,9 @@
   tabs.forEach(function(tb){tb.onclick=function(){tabs.forEach(function(x){x.classList.remove('sel');});tb.classList.add('sel');var t=tb.dataset.t;
     $('live').style.display=t==='live'?'block':'none';
     $('playback').style.display=t==='playback'?'block':'none';
-    $('evwrap').style.display=t==='events'?'block':'none';
     $('intel').style.display=t==='intel'?'block':'none';if(t==='intel')loadIntel();
     if(t!=='playback')pbV.pause();
-    if(t==='playback'){buildPbCams();renderTL();enterPlayback();}
-    if(t==='events'){buildEvBar();renderEvents();refreshData();}};});
+    if(t==='playback'){buildPbCams();renderTL();enterPlayback();buildEvBar();renderEvents();}};});
   document.querySelectorAll('[data-close]').forEach(function(x){x.onclick=function(){x.closest('.modal').classList.remove('show');};});
   document.querySelectorAll('.modal').forEach(function(m){m.onclick=function(e){if(e.target===m)m.classList.remove('show');};});
 })();

@@ -135,7 +135,7 @@ compares the still scene with the last one it saw (locally, for free). If enough
 has changed, the vision model is shown the before and after frames and says what
 happened: a rodent caught, a trap sprung empty, bait gone, a trap moved. A catch
 is alerted as "CAUGHT on CAM 01" and a sprung trap as "Trap sprung"; the rest
-are logged on the Events tab. At most one comparison per camera per `trap_every`
+are logged in the events list under Playback. At most one comparison per camera per `trap_every`
 seconds (300); `trap_min_px` (60) is how much of the 320x180 detection frame
 must differ; `"trap_watch": false` turns it off.
 

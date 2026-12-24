@@ -1022,6 +1022,13 @@ def on_bang(cam, level, loop):
         return
     last_bang = now
     log(f"{cam.id}: loud snap heard (level {int(level)})")
+    ev = {"id": f"{cam.id}-{int(now * 1000)}", "cam": cam.id, "t0": round(now, 1), "t1": round(now + 1, 1),
+          "peak": 0, "kind": "sound",
+          "ai": {"subject": "loud_snap", "rodent": False, "conf": "high",
+                 "desc": f"Loud snap heard (level {int(level)}); traps checked straight away."}}
+    events.append(ev)
+    save_events()
+    loop.run_in_executor(None, fetch_thumb, cam, ev["id"])
     if not vision_client or not VISION.get("trap_watch", True) or not vision_budget_ok():
         return
     mapped = traps()
