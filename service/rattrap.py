@@ -1528,11 +1528,17 @@ def review(cam, ev, loop):
 class Bang:
     """Finds a sharp, loud sound (a snap trap firing) in 8 kHz 16-bit mono audio.
     Measured on a real snap: 20 ms loudness about 14,000 against a background of 8, where
-    rats moving about reached 700-5,000."""
+    rats moving about reached 700-5,000.
+
+    Loud is not enough: a car door is as loud as a trap. What separates them is pitch. A door
+    is a low thump, a trap a sharp crack. `sharp` is the energy of the sample-to-sample
+    change over the energy of the sound, which rises with pitch: 35 daytime bangs measured
+    0.000-0.05 for 28 of them, the two real trap firings on record 0.17 and 0.85."""
     WIN = 160                      # 20 ms
 
-    def __init__(self, floor=3000, ratio=30):
-        self.floor, self.ratio, self.bg, self.rest = floor, ratio, 20.0, b""
+    def __init__(self, floor=3000, ratio=30, sharp=0.08):
+        self.floor, self.ratio, self.sharp, self.bg, self.rest = floor, ratio, sharp, 20.0, b""
+        self.thumps = 0            # loud but dull sounds ignored
 
     def feed(self, buf):
         """Returns the loudness of a bang in this buffer, or None."""
@@ -1543,9 +1549,14 @@ class Bang:
         self.rest = buf[cut:]
         found = None
         for i in range(0, len(a), self.WIN):
-            rms = math.sqrt(sum(x * x for x in a[i:i + self.WIN]) / self.WIN)
+            w = a[i:i + self.WIN]
+            e = sum(x * x for x in w)
+            rms = math.sqrt(e / self.WIN)
             if rms >= self.floor and rms >= self.ratio * self.bg:
-                found = max(found or 0, rms)
+                if sum((w[k] - w[k - 1]) ** 2 for k in range(1, len(w))) >= self.sharp * e:
+                    found = max(found or 0, rms)
+                else:
+                    self.thumps += 1
             self.bg += (min(rms, 4 * self.bg + 20) - self.bg) * 0.02
         return found
 
@@ -1607,7 +1618,7 @@ async def listen(cam):
         p = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         procs.add(p)
-        det = Bang(VISION.get("snap_level", 2200))
+        det = Bang(VISION.get("snap_level", 2200), sharp=VISION.get("snap_sharp", 0.08))
         t, got = time.monotonic(), 0
         try:
             while True:

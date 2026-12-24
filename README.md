@@ -211,6 +211,11 @@ What the first real nights taught the trap watch:
 - After a catch is reported the model is told so, and the body lying in view
   stops triggering new checks.
 
+A car door is as loud as a trap, so loudness alone is not the test: the bang
+must also be sharp. A door is a low thump (measured sharpness 0.00-0.05 on 28
+of 35 daytime bangs), a trap firing a crack (0.17 and 0.85 on the two real
+ones on record); `snap_sharp` (default 0.08) is the line between them.
+
 By day the microphones hear doors, traffic and people. Three bangs in half an
 hour that moved nothing switch snap-triggered checks off for 30 minutes; the
 motion-based trap watch carries on. `vision.boost` (`{"day": "YYYY-MM-DD",
