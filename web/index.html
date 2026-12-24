@@ -317,6 +317,7 @@
       <div id="aud" class="on"></div>
     </div>
   </header>
+  <div id="pausebar" style="display:none;border:1px solid var(--amber);color:var(--amber);font-size:11.5px;letter-spacing:2px;text-align:center;padding:6px;margin:8px 0">❚❚ MONITORING PAUSED · STILL RECORDING</div>
 
   <div id="live">
     <div class="grid" id="grid"></div>
@@ -453,7 +454,7 @@
   function stTick(){var u=$('upt'),c=camSt(selCam);
     if(!c){u.className='unk';u.textContent='LINK ?';return;}
     u.className=c.online?'on':'off';u.textContent=(c.online?'UP ':'DOWN ')+dur(now()/1000-c.since);}
-  function stApply(){
+  function stApply(){$('pausebar').style.display=ST&&ST.paused?'block':'none';
     var ok=!!ST,on=0,rec=0,n=ok?ST.cams.length:0;
     if(ok)ST.cams.forEach(function(c){if(c.online)on++;if(c.rec)rec++;
       var T=TILES[c.id];if(!T)return;

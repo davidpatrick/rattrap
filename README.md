@@ -248,6 +248,10 @@ able to do. Set `admin.password` in `cams.json`; with none set the panel is
 off. The password is checked by the service on every request, and five wrong
 tries lock it for a minute.
 
+- **Pause** for 30 minutes, 2 hours or until resumed: no AI checks, no alerts
+  and no spend, while recording and the motion log carry on. The site shows a
+  "paused" bar and the morning report still arrives and says so. Resuming
+  treats the pause as one service visit and recalibrates the traps from it.
 - **Recalibrate now**, with both camera views and each trap's outline.
 - **Per trap:** name, type, status override, the bait on it (and when it was
   put on), notes, and a product link. *Look up* has the model read the shop

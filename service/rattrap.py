@@ -176,6 +176,7 @@ def load():
     except (OSError, ValueError):
         st = {}
     cams = [Cam(c, st.get(c["id"], {})) for c in cfg["cameras"]]
+    PAUSE.update(load_json(PAUSEFILE, {}))
     try:
         events = [e for e in json.load(open(EVENTS)) if e.get("t1")]
     except (OSError, ValueError):
@@ -423,8 +424,39 @@ def alert_hours_ok(now):
     return a <= hour < b if a <= b else hour >= a or hour < b
 
 
-def send_alert(cam, ev, test=False, title=None, message=None, priority=None):
+# Paused: recording and the motion log carry on; no AI checks and no alerts (the morning
+# report still goes out, and says so). Resuming recalibrates the traps from the footage.
+PAUSEFILE = os.path.join(APP, "pause.json")
+PAUSE = {}          # {"since": t, "until": t or 0 for "until resumed"}
+
+
+def paused():
+    return bool(PAUSE.get("since"))
+
+
+def set_pause(minutes):
+    now = time.time()
+    PAUSE.update(since=PAUSE.get("since") or round(now, 1), until=round(now + minutes * 60, 1) if minutes else 0)
+    save_json(PAUSEFILE, PAUSE)
+    log("paused " + (f"for {int(minutes)} min" if minutes else "until resumed") + ": no checks or alerts; still recording")
+
+
+def resume():
+    if not paused():
+        return
+    since, now = PAUSE["since"], time.time()
+    PAUSE.clear()
+    save_json(PAUSEFILE, PAUSE)
+    log(f"resumed after {int((now - since) / 60)} min; the traps are recalibrated once the view is quiet")
+    for c in cams:      # treat the pause as one long service visit
+        if c.online:
+            c.service_t0, c.service_seen = since, now
+
+
+def send_alert(cam, ev, test=False, title=None, message=None, priority=None, force=False):
     """Push one motion alert through Pushover, with the event's still attached if it exists."""
+    if paused() and not (test or force):
+        return False
     po = ALERTS.get("pushover") or {}
     if not (po.get("token") and po.get("user")):
         return False
@@ -697,6 +729,8 @@ VISION_PROMPT = (
 def vision_budget_ok():
     """True while today's checks are under both daily limits (count and estimated dollars).
     The first time a limit is hit, says so once; checks resume at local midnight."""
+    if paused():
+        return False
     usage_roll()
     ok = (usage["checks"] < VISION.get("max_per_day", 200)
           and usage["usd"] < VISION.get("max_usd_per_day", 1.0))
@@ -1097,6 +1131,8 @@ async def tracker():
     while True:
         await asyncio.sleep(15)
         now = time.time()
+        if paused() and PAUSE.get("until") and now > PAUSE["until"]:
+            resume()
         if os.path.exists(flag):          # manual: `--recalibrate`
             try:
                 os.unlink(flag)
@@ -1202,6 +1238,9 @@ def build_report(now=None):
     hm = lambda t: time.strftime("%H:%M", local(t))
     label = {c.id: c.label for c in cams}
     lines = []
+    if paused():
+        lines.append("PAUSED since " + time.strftime("%a %H:%M", local(PAUSE["since"]))
+                     + ": no checks or alerts are running. Resume it in the admin panel.")
     caught = [e for e in recent if e.get("caught")]
     rats = [e for e in recent if e.get("rat") and not e.get("caught")]
     traps = [e for e in recent if e.get("kind") == "trap" and not e.get("caught")]
@@ -1307,7 +1346,7 @@ def morning(send=True):
     if send:
         usage["since"] = {"checks": 0, "usd": 0.0}
         save_usage()
-        send_alert(cam, ev, title=title, message=msg, priority=0)
+        send_alert(cam, ev, title=title, message=msg, priority=0, force=True)
     return title, msg
 
 
@@ -1577,7 +1616,7 @@ async def motion(cam):
                             ev, cam.motion = None, False
                             save_events()
                 # trap watch: once a minute while nothing moves, has the still scene changed?
-                if (ev is None and vision_client and VISION.get("trap_watch", True) and not cam.service_t0
+                if (ev is None and vision_client and VISION.get("trap_watch", True) and not cam.service_t0 and not paused()
                         and now - last_hit > 10 and now - scene_at >= 60):
                     scene_at = now
                     diff = n if scene_ref is None else sum(
@@ -1762,7 +1801,8 @@ def admin_state():
             "spend": {"day": usage["day"], "usd": usage["usd"], "checks": usage["checks"],
                       "limit": VISION.get("max_usd_per_day", 1.0), "history": usage.get("history", {}),
                       "tests_usd": tests.get("usd", 0), "tests_day": tests.get("day")},
-            "vision": bool(vision_client), "jobs": len(track_jobs)}
+            "vision": bool(vision_client), "jobs": len(track_jobs), "now": time.time(),
+            "pause": dict(PAUSE) if paused() else None}
 
 
 async def admin(path, head, body, loop):
@@ -1777,7 +1817,18 @@ async def admin(path, head, body, loop):
         return 400, {"error": "bad request"}
     if path == "/_admin/state":
         return 200, admin_state()
+    if path == "/_admin/pause":
+        m = req.get("minutes", 0)
+        if not isinstance(m, (int, float)) or m < 0 or m > 60 * 24 * 60:
+            return 400, {"error": "bad duration"}
+        set_pause(m)
+        return 200, admin_state()
+    if path == "/_admin/resume":
+        resume()
+        return 200, admin_state()
     if path == "/_admin/recalibrate":
+        if paused():
+            return 400, {"error": "paused; resuming recalibrates by itself"}
         open(os.path.join(APP, "recalibrate"), "w").close()
         return 200, {"ok": True, "note": "recalibrating; allow up to six minutes for the footage to be written"}
     if path == "/_admin/product":
@@ -1819,7 +1870,7 @@ async def admin(path, head, body, loop):
 
 
 def status():
-    return {"now": time.time(), "audience": audience(), "cams": [
+    return {"now": time.time(), "audience": audience(), "paused": paused(), "cams": [
         {"id": c.id, "label": c.label, "online": c.online, "since": c.since,
          "rtt_ms": c.rtt and round(c.rtt, 1), "rec": recording(c), "motion": c.motion}
         for c in cams]}
