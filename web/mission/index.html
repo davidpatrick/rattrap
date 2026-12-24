@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>RATTRAP // MISSION</title>
+<link rel="icon" type="image/png" sizes="32x32" href="../icons/favicon-32.png">
+<link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=VT323&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+  :root{--bg:#030603;--panel:#071009;--line:#0d2c1a;--grn:#34ff78;--grn-dim:#1b6b40;--grn-br:#8dffb4;--red:#ff4d47;--amber:#ffcf5a;--blu:#54b0ff;--mut:#5f8370;
+    --pix:'VT323',ui-monospace,monospace;--mono:'Share Tech Mono',ui-monospace,Menlo,Consolas,monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--grn);font-family:var(--mono);font-size:14px;line-height:1.5;-webkit-text-size-adjust:100%}
+  body:before{content:"";position:fixed;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(0,0,0,.18) 0 1px,transparent 1px 3px);z-index:9}
+  .wrap{max-width:820px;margin:0 auto;padding:14px 14px 70px}
+  a{color:var(--grn)}
+  .top{display:flex;align-items:baseline;gap:10px;font-size:12px;letter-spacing:1.5px;color:var(--mut)}
+  .top .t{font-family:var(--pix);font-size:26px;letter-spacing:2px;color:var(--grn-br)}.top a{margin-left:auto;color:var(--mut)}
+  .hero{text-align:center;border:1px solid var(--red);background:radial-gradient(ellipse at 50% 0,rgba(255,77,71,.20),rgba(255,77,71,.03) 70%);padding:30px 12px 24px;margin:12px 0 6px;position:relative;overflow:hidden}
+  .hero.ended{border-color:var(--grn-dim);background:radial-gradient(ellipse at 50% 0,rgba(52,255,120,.12),transparent 70%)}
+  .hero svg{fill:var(--red);filter:drop-shadow(0 0 14px rgba(255,77,71,.7));animation:pop .9s cubic-bezier(.2,1.6,.4,1) both}
+  .hero.ended svg{fill:var(--grn-dim);filter:none}
+  @keyframes pop{from{transform:scale(.2) rotate(-12deg);opacity:0}to{transform:none;opacity:1}}
+  .hero .no{font-size:11px;letter-spacing:4px;color:var(--mut);margin-top:16px}
+  .hero h1{font-family:var(--pix);font-weight:normal;font-size:58px;line-height:.9;letter-spacing:5px;margin:4px 0 6px;color:#fff;text-shadow:0 0 18px var(--red)}
+  .hero.ended h1{text-shadow:0 0 14px var(--grn)}
+  .hero .nm{font-family:var(--pix);font-size:26px;letter-spacing:2px;color:var(--amber)}
+  .hero .dt{font-size:12px;letter-spacing:1.5px;color:var(--mut);margin-top:4px}
+  .hero .hl{font-size:15px;color:var(--grn-br);margin:14px auto 0;max-width:520px}
+  .tally{display:flex;justify-content:center;gap:5px;flex-wrap:wrap;margin-top:14px}.tally svg{animation:none;filter:none}
+  .prev{background:var(--amber);color:#000;text-align:center;font-size:12px;letter-spacing:2px;padding:6px;margin-top:10px}
+  .kp{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin:8px 0}
+  .kp div{background:var(--panel);border:1px solid var(--line);padding:10px 4px;text-align:center}
+  .kp b{display:block;font-family:var(--pix);font-weight:normal;font-size:30px;line-height:1;color:var(--grn-br)}.kp b.r{color:var(--red)}.kp b.a{color:var(--amber)}
+  .kp i{display:block;font-style:normal;font-size:9px;letter-spacing:1px;color:var(--mut);margin-top:5px}
+  h2{font-family:var(--pix);font-weight:normal;font-size:28px;letter-spacing:4px;color:var(--grn-br);margin:34px 0 0;text-shadow:0 0 8px rgba(52,255,120,.4)}
+  .sub{color:var(--mut);font-size:11.5px;letter-spacing:.5px;margin-bottom:10px}
+  .card{border:1px solid var(--line);border-left:3px solid var(--red);background:var(--panel);padding:12px;margin-bottom:12px}
+  .card.cc{border-left-color:var(--amber)}
+  .card .h{font-family:var(--pix);font-size:23px;letter-spacing:1.5px;color:var(--red);line-height:1.1}.card.cc .h{color:var(--amber)}
+  .card .m{font-size:12px;color:var(--grn-br);letter-spacing:.5px;margin:2px 0 6px}.card .d{font-size:12.5px;color:var(--mut)}
+  .card video{width:100%;display:block;margin-top:10px;background:#000;border:1px solid var(--line)}
+  .strip{margin-top:10px}.strip .sh{font-size:10px;letter-spacing:2px;color:var(--mut);margin-bottom:4px}
+  .strip .sc{overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--line)}.strip .si{position:relative;width:2640px;line-height:0}.strip img{width:100%;display:block}
+  .strip .sl{position:absolute;inset:auto 0 0 0;display:grid;grid-template-columns:repeat(12,1fr);line-height:1}
+  .strip .sl span{font-family:var(--pix);font-size:17px;color:var(--grn-br);background:rgba(0,0,0,.65);padding:2px 6px;justify-self:start}.strip .sl span.z{color:#fff;background:var(--red)}
+  .map{position:relative;border:1px solid var(--line);line-height:0;margin-bottom:10px}.map img{width:100%;display:block;filter:grayscale(.6) brightness(.6)}
+  .map canvas{position:absolute;inset:0;width:100%;height:100%}.map .lab{position:absolute;top:6px;left:8px;font-family:var(--pix);font-size:18px;line-height:1;color:var(--grn-br);text-shadow:0 0 4px #000}
+  .tb{position:absolute;border:1.5px solid var(--grn);line-height:1}.tb b{position:absolute;left:-1.5px;bottom:100%;background:var(--bg);color:var(--grn-br);font-family:var(--pix);font-weight:normal;font-size:17px;line-height:15px;padding:0 4px}
+  .tb.hit{border-color:var(--red);box-shadow:0 0 10px rgba(255,77,71,.6)}.tb.hit b{color:var(--red)}
+  .io{position:absolute;width:12px;height:12px;margin:-6px;border-radius:50%;background:var(--amber);box-shadow:0 0 8px var(--amber)}
+  .io i{position:absolute;left:14px;top:-2px;font-style:normal;font-size:10px;line-height:1.5;color:var(--amber);background:rgba(0,0,0,.7);padding:0 4px;white-space:nowrap}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}th{font-weight:normal;color:var(--mut);font-size:10px;letter-spacing:1px;text-align:left;padding:6px 6px;border-bottom:1px solid var(--line)}
+  td{padding:9px 6px;border-bottom:1px solid var(--line);vertical-align:top}td small{display:block;color:var(--mut);font-size:11px}td.n{text-align:right;font-family:var(--pix);font-size:20px;line-height:1}th.n{text-align:right}
+  .id{font-family:var(--pix);font-size:20px;border:1px solid var(--grn);padding:0 6px;margin-right:6px;color:var(--grn-br)}
+  .ok{color:var(--red)}.warn{color:var(--amber)}.bad{color:var(--mut)}
+  .night{display:grid;grid-template-columns:74px 1fr 64px;gap:8px;align-items:center;margin-bottom:6px;font-size:11px;color:var(--mut)}
+  .night .cells{display:grid;grid-template-columns:repeat(24,1fr);gap:1px;height:26px}.night .cells i{background:#06140c;position:relative}
+  .night .r{text-align:right;color:var(--grn-br)}
+  .axis{display:grid;grid-template-columns:74px 1fr 64px;gap:8px;font-size:9px;color:var(--mut)}.axis div{display:flex;justify-content:space-between}
+  .deb{border:1px solid var(--line);border-left:3px solid var(--amber);background:var(--panel);padding:14px}
+  .deb p{margin:0 0 12px;color:var(--grn-br)}.deb h3{font-family:var(--pix);font-weight:normal;font-size:20px;letter-spacing:2px;margin:12px 0 4px;color:var(--amber)}
+  .deb ul{margin:0;padding-left:18px}.deb li{margin-bottom:5px}
+  .reel{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}.reel figure{margin:0;border:1px solid var(--line);background:var(--panel)}
+  .reel video,.reel img{width:100%;display:block;aspect-ratio:16/9;object-fit:cover;background:#000}.reel figcaption{padding:7px 8px;font-size:11px;color:var(--mut);line-height:1.4}.reel figcaption b{color:var(--grn-br);font-weight:normal;display:block}
+  .mlist a{display:flex;align-items:center;gap:12px;border:1px solid var(--line);background:var(--panel);padding:12px;margin-bottom:8px;text-decoration:none}
+  .mlist svg{fill:var(--red);flex:none}.mlist .e svg{fill:var(--grn-dim)}.mlist b{font-family:var(--pix);font-weight:normal;font-size:24px;letter-spacing:1.5px;color:var(--grn-br);display:block;line-height:1}.mlist small{color:var(--mut);font-size:11.5px}
+  .foot{margin-top:40px;text-align:center;color:var(--mut);font-size:11px;letter-spacing:1px}
+  @media(max-width:560px){.kp{grid-template-columns:repeat(3,1fr)}.hero h1{font-size:44px;letter-spacing:3px}.reel{grid-template-columns:1fr}}
+  @media print{body:before{display:none}.card video{display:none}}
+</style></head>
+<body><div class="wrap">
+<div class="top"><span class="t">RATTRAP</span><span>MISSION LOG</span><a href="../">← LIVE SITE</a></div>
+<div id="out"><div class="sub" style="margin-top:30px">loading…</div></div>
+<div class="foot">generated by RATTRAP · open source</div>
+</div>
+<script>
+(function(){
+  var SKULL=["XX.............XX","XXX...XXXXX...XXX",".XXX.XXXXXXX.XXX.","....XXXXXXXXX....","....XX..X..XX....","....XX..X..XX....","....XXXX.XXXX....",".....XXXXXXX.....",".....X.X.X.X.....",".XXX..XXXXX..XXX.","XXX...........XXX","XX.............XX"];
+  function skull(px){var r='';SKULL.forEach(function(row,y){for(var x=0;x<row.length;x++)if(row[x]==='X')r+='<rect x="'+x+'" y="'+y+'" width="1.04" height="1.04"/>';});
+    return '<svg viewBox="0 0 17 12" width="'+px*17+'" height="'+px*12+'" shape-rendering="crispEdges">'+r+'</svg>';}
+  function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return'&#'+c.charCodeAt(0)+';';});}
+  function p(n){return (n<10?'0':'')+n;}
+  var out=document.getElementById('out'),slug=(location.search.match(/[?&]m=([\w-]+)/)||[])[1],BASE='../clips/missions/';
+  var DAYS=['SUN','MON','TUE','WED','THU','FRI','SAT'],MON=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+  function get(u){return fetch(u,{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;});}
+  if(!slug){get(BASE+'index.json').then(function(L){L=L||[];
+    var h='<h2>MISSIONS</h2><div class="sub">every finished campaign, newest first</div><div class="mlist">';
+    L.slice().reverse().forEach(function(m){var d=new Date(m.end*1000);h+='<a class="'+(m.outcome==='complete'?'':'e')+'" href="?m='+esc(m.slug)+'">'+skull(2.2)+'<span><b>#'+p(m.n)+' · '+esc(m.name)+'</b><small>'+d.getDate()+' '+MON[d.getMonth()]+' '+d.getFullYear()+' · '+m.caught+' caught · '+m.visits+' sightings · '+m.nights+' night'+(m.nights===1?'':'s')+'</small></span></a>';});
+    out.innerHTML=h+(L.length?'':'<div class="sub">No missions completed yet.</div>')+'</div>';});return;}
+  get(BASE+slug+'/mission.json').then(function(M){if(!M){out.innerHTML='<div class="sub" style="margin-top:30px">Mission not found.</div>';return;}
+    var off=M.utc_offset*3600000,D=function(t){return new Date(t*1000+off);};   /* camera-local time, read with UTC getters */
+    var dt=function(t){var d=D(t);return DAYS[d.getUTCDay()]+' '+d.getUTCDate()+' '+MON[d.getUTCMonth()];},hm=function(t){var d=D(t);return p(d.getUTCHours())+':'+p(d.getUTCMinutes());};
+    var cam=function(id){for(var i=0;i<M.cams.length;i++)if(M.cams[i].id===id)return M.cams[i].label;return id;};
+    var T=M.totals,won=M.outcome==='complete',F=BASE+slug+'/';
+    document.title='RATTRAP // '+M.name;
+    var h=(M.preview?'<div class="prev">PREVIEW · THE MISSION IS STILL RUNNING</div>':'')
+      +'<div class="hero'+(won?'':' ended')+'">'+skull(7)+'<div class="no">MISSION '+p(M.n).padStart(3,'0')+'</div><h1>'+(won?'MISSION COMPLETE':'MISSION ENDED')+'</h1><div class="nm">'+esc(M.name)+'</div>'
+      +'<div class="dt">'+dt(M.start)+' → '+dt(M.end)+' '+D(M.end).getUTCFullYear()+'</div>'
+      +(M.debrief?'<div class="hl">'+esc(M.debrief.headline)+'</div>':'')
+      +(T.caught?'<div class="tally">'+new Array(Math.min(T.caught,24)+1).join(skull(1.6))+'</div>':'')+'</div>';
+    h+='<div class="kp"><div><b class="r">'+T.caught+'</b><i>CAUGHT</i></div><div><b>'+T.visits+'</b><i>SIGHTINGS</i></div><div><b class="a">'+T.close_calls+'</b><i>CLOSE CALLS</i></div><div><b>'+T.nights+'</b><i>NIGHT'+(T.nights===1?'':'S')+' ON WATCH</i></div><div><b>'+(T.hunt_hours==null?'—':T.hunt_hours+'H')+'</b><i>FIRST SEEN → CAUGHT</i></div><div><b>$'+T.ai_usd.toFixed(2)+'</b><i>AI COST</i></div></div>';
+    function strip(x){if(!x.strip)return'';var lb='';for(var o=-15;o<45;o+=5)lb+='<span'+(o===0?' class="z"':'')+'>'+(o===0?'SNAP':(o>0?'+':'')+o+'s')+'</span>';
+      return '<div class="strip"><div class="sh">PLAY BY PLAY · swipe →</div><div class="sc"><div class="si"><img loading="lazy" alt="" src="'+F+x.id+'-strip.jpg"><div class="sl">'+lb+'</div></div></div></div>';}
+    function vid(x){return x.clip?'<video controls playsinline preload="none" poster="'+(x.thumb?F+x.id+'-thumb.jpg':'')+'" src="'+F+x.id+'.mp4"></video>':'';}
+    if(M.kills.length){h+='<h2>THE KILLS</h2><div class="sub">each catch, frame by frame</div>';
+      M.kills.forEach(function(k,i){h+='<div class="card"><div class="h">☠ #'+(i+1)+' · '+dt(k.t)+' '+hm(k.t)+'</div><div class="m">'+esc((k.trap_name||'trap').toUpperCase())+(k.trap?' ('+esc(k.trap)+')':'')+' · '+cam(k.cam)+(k.bait?' · BAIT: '+esc(k.bait.toUpperCase()):'')+' · AFTER '+k.sightings_before+' SIGHTINGS</div><div class="d">'+esc(k.desc)+'</div>'+strip(k)+vid(k)+'</div>';});}
+    if(M.close_calls.length){h+='<h2>CLOSE CALLS</h2><div class="sub">traps that fired and came up empty</div>';
+      M.close_calls.forEach(function(k){h+='<div class="card cc"><div class="h">'+dt(k.t)+' '+hm(k.t)+'</div><div class="m">'+esc((k.trap_name||'trap').toUpperCase())+(k.trap?' ('+esc(k.trap)+')':'')+' · '+cam(k.cam)+'</div><div class="d">'+esc(k.desc)+'</div>'+strip(k)+vid(k)+'</div>';});}
+    h+='<h2>THE MAP</h2><div class="sub">where they spent their time · brighter = longer · final trap positions · ● where they came in and went out</div><div id="maps"></div>';
+    h+='<h2>TRAP SCOREBOARD</h2><div class="sub">how each trap did over the whole mission</div><table><tr><th>TRAP</th><th>BAIT</th><th class="n">PASSES</th><th class="n">VISITED</th><th>RESULT</th></tr>';
+    M.stats.traps.forEach(function(t){h+='<tr><td><span class="id">'+esc(t.id)+'</span>'+esc(t.name)+(t.product?'<small>'+esc(t.product)+'</small>':'')+'</td><td>'+(t.bait?esc(t.bait):'<span class="bad">not recorded</span>')+'</td><td class="n">'+t.passes+'</td><td class="n">'+t.touched+'</td><td class="'+esc(t.tone)+'">'+esc(t.result)+'</td></tr>';});
+    h+='</table>';
+    h+='<h2>NIGHT BY NIGHT</h2><div class="sub">sightings by hour · brighter = more · ☠ catch</div><div class="axis"><span></span><div><span>18</span><span>21</span><span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span></div><span></span></div>';
+    var order=[18,19,20,21,22,23,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17],mx=1;M.nights.forEach(function(n){n.hours.forEach(function(v){if(v>mx)mx=v;});});
+    M.nights.forEach(function(n){var d=new Date(n.date+'T12:00:00Z');h+='<div class="night"><span>'+DAYS[d.getUTCDay()]+' '+d.getUTCDate()+' '+MON[d.getUTCMonth()]+'</span><div class="cells">'+order.map(function(hr){var v=n.hours[hr];return '<i'+(v?' style="background:rgba(52,255,120,'+(0.25+0.75*v/mx).toFixed(2)+')" title="'+v+'"':'')+'></i>';}).join('')+'</div><span class="r">'+n.visits+(n.caught?' <span style="color:var(--red)">☠'+n.caught+'</span>':'')+'</span></div>';});
+    if(M.debrief){var li=function(a){return '<ul>'+a.map(function(x){return '<li>'+esc(x)+'</li>';}).join('')+'</ul>';};
+      h+='<h2>DEBRIEF</h2><div class="sub">written by the AI from the record above</div><div class="deb"><p>'+esc(M.debrief.story)+'</p><h3>WHAT WORKED</h3>'+li(M.debrief.worked)+'<h3>NEXT TIME</h3>'+li(M.debrief.differently)+'</div>';}
+    if(M.highlights.length){h+='<h2>HIGHLIGHTS</h2><div class="sub">the longest visits</div><div class="reel">';
+      M.highlights.forEach(function(x){h+='<figure>'+(x.clip?'<video controls playsinline preload="none" poster="'+(x.thumb?F+x.id+'-thumb.jpg':'')+'" src="'+F+x.id+'.mp4"></video>':'<img loading="lazy" alt="" src="'+F+x.id+'-thumb.jpg">')+'<figcaption><b>'+dt(x.t)+' '+hm(x.t)+' · '+cam(x.cam)+'</b>'+esc(x.desc)+'</figcaption></figure>';});h+='</div>';}
+    out.innerHTML=h;
+    [].forEach.call(document.querySelectorAll('.strip img'),function(im){im.onload=function(){var sc=im.parentNode.parentNode;sc.scrollLeft=2*im.parentNode.offsetWidth/12;};im.onerror=function(){im.closest('.strip').style.display='none';};});
+    /* maps */
+    var killAt={};M.kills.forEach(function(k){if(k.trap)killAt[k.trap]=1;});
+    M.maps.forEach(function(cid){var tracks=M.tracks.filter(function(t){return t.cam===cid;}).map(function(t){return t.track;});
+      var boxes=M.traps.filter(function(t){return t.views&&t.views[cid];});if(!tracks.length&&!boxes.length)return;
+      var el=document.createElement('div');el.className='map';var b='';
+      boxes.forEach(function(t){var v=t.views[cid];b+='<div class="tb'+(killAt[t.id]?' hit':'')+'" style="left:'+v[0]*100+'%;top:'+v[1]*100+'%;width:'+(v[2]-v[0])*100+'%;height:'+(v[3]-v[1])*100+'%"><b>'+esc(t.id)+'</b></div>';});
+      var en=(M.stats.entries||{})[cid]||{};[['in','IN'],['out','OUT']].forEach(function(k){(en[k[0]]||[]).forEach(function(c,i){var x=c.x!=null?c.x:c[0],y=c.y!=null?c.y:c[1],n=c.n!=null?c.n:c[2];if(x==null)return;b+='<div class="io" style="left:'+x*100+'%;top:'+y*100+'%"><i style="top:'+(k[0]==='in'?-16:6)+'px">'+k[1]+(n?' ×'+n:'')+'</i></div>';});});
+      el.innerHTML='<img alt="" src="'+F+'map-'+cid+'.jpg"><canvas width="480" height="270"></canvas><span class="lab">'+esc(cam(cid))+'</span>'+b;document.getElementById('maps').appendChild(el);
+      var cv=el.querySelector('canvas'),g=cv.getContext('2d'),W=480,H=270;if(!tracks.length)return;
+      var Dn=new Float32Array(W*H),R=9,m=0;
+      tracks.forEach(function(tr){tr.forEach(function(q){var cx=Math.round(q[1]*W),cy=Math.round(q[2]*H);
+        for(var yy=Math.max(0,cy-R);yy<=Math.min(H-1,cy+R);yy++)for(var xx=Math.max(0,cx-R);xx<=Math.min(W-1,cx+R);xx++){var dd=((xx-cx)*(xx-cx)+(yy-cy)*(yy-cy))/(R*R);if(dd<1)Dn[yy*W+xx]+=(1-dd)*(1-dd);}});});
+      for(var i=0;i<Dn.length;i++)if(Dn[i]>m)m=Dn[i];
+      var im=g.createImageData(W,H),d=im.data;
+      for(i=0;i<Dn.length;i++){var a=Math.sqrt(Dn[i]/m),o=i*4;if(a<.06)continue;var r,gg,bb;
+        if(a<.55){r=52;gg=255;bb=120;}else if(a<.82){var k=(a-.55)/.27;r=52+k*203;gg=255-k*48;bb=120-k*30;}else{var k2=(a-.82)/.18;r=255;gg=207-k2*130;bb=90-k2*19;}
+        d[o]=r;d[o+1]=gg;d[o+2]=bb;d[o+3]=Math.min(210,40+a*190);}
+      g.putImageData(im,0,0);});
+  });
+})();
+</script>
+</body></html>

@@ -24,6 +24,7 @@ the vision check also needs the `anthropic` package.
 import array
 import asyncio
 import base64
+import shutil
 import calendar
 import json
 import math
@@ -463,6 +464,9 @@ def resume():
     PAUSE.clear()
     save_json(PAUSEFILE, PAUSE)
     log(f"resumed after {int((now - since) / 60)} min; the traps are recalibrated once the view is quiet")
+    cur = load_json(MISSION, {})
+    if cur.get("n") and not cur.get("start"):       # first resume after a mission: the next one starts here
+        save_json(MISSION, dict(cur, start=round(now, 1)))
     for c in cams:      # treat the pause as one long service visit
         if c.online:
             c.service_t0, c.service_seen = since, now
@@ -1776,6 +1780,175 @@ def audience():
             "total": len(last)}
 
 
+# ------------------------------------------------------------------- missions
+# A mission is one campaign, from the first sighting to "complete". Completing it halts the
+# system and freezes everything worth keeping into recordings/missions/<slug>/, with its own
+# report page; the live counters then start again from nothing.
+MISSIONS = os.path.join(REC, "missions")
+MISSION = os.path.join(APP, "mission.json")          # {"n": 1, "start": t or None}
+MISSION_NOTES = os.path.join(APP, "mission-notes.json")
+DEBRIEF_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "headline": {"type": "string"},
+        "story": {"type": "string"},
+        "worked": {"type": "array", "items": {"type": "string"}},
+        "differently": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["headline", "story", "worked", "differently"], "additionalProperties": False}
+
+
+def cut_clip(cam_id, t, secs, out, segs=None):
+    """Copy secs of recorded video starting at moment t into out (no re-encode). True if written."""
+    segs = [x for x in (segs or footage(cam_id)) if x[0] <= t]
+    if not segs:
+        return False
+    start, end, path = segs[-1]
+    if t >= end - 1:
+        return False
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "fatal", "-y", "-ss", f"{t - start:.2f}", "-i", path,
+                    "-t", str(secs), "-c", "copy", "-movflags", "+faststart", out], timeout=120)
+    return os.path.exists(out) and os.path.getsize(out) > 20000
+
+
+def mission_list():
+    return load_json(os.path.join(MISSIONS, "index.json"), [])
+
+
+def mission_now():
+    """The mission in progress. Not active between closing one and starting the next."""
+    cur = load_json(MISSION, {})
+    done = mission_list()
+    return {"n": cur.get("n") or len(done) + 1, "name": cur.get("name") or "", "start": cur.get("start"),
+            "active": not (done and not cur.get("start"))}
+
+
+def package_mission(name, outcome, preview=False):
+    """Worker thread: build the mission report. Returns its index entry."""
+    now = time.time()
+    arch = load_json(SIGHTINGS, [])
+    cur = load_json(MISSION, {})
+    n = cur.get("n") or len(mission_list()) + 1
+    start = cur.get("start") or min([e["t0"] for e in arch], default=now)
+    name = re.sub(r"[^\w .,'&()#/-]", "", name or cur.get("name") or "").strip()[:60] or f"Mission {n:03d}"
+    slug = "preview" if preview else f"{n:03d}-" + (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "mission")
+    d = os.path.join(MISSIONS, slug)
+    if preview:
+        shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d, exist_ok=True)
+    segs = {c.id: footage(c.id) for c in cams}
+    intel = build_intel()
+    visits = [e for e in arch if e.get("rat") and e.get("kind") != "trap"]
+    catches = intel["kills"]["catches"]
+    close = [e for e in arch if e.get("kind") == "trap" and not e.get("caught")
+             and (e.get("ai") or {}).get("subject") == "trap_sprung_empty" and e["ai"].get("conf") != "low"]
+    tn = {t["id"]: t.get("name", "trap") for t in traps()}
+
+    def keep(ev_id, cam_id, t, pre, secs):
+        """Strip, still and clip for one moment; returns which of them exist."""
+        got = {}
+        for kind, src in (("strip", os.path.join(STRIPS, ev_id + ".jpg")), ("thumb", os.path.join(THUMBS, ev_id + ".jpg"))):
+            if os.path.exists(src):
+                shutil.copyfile(src, os.path.join(d, f"{ev_id}-{kind}.jpg"))
+                got[kind] = True
+        if "thumb" not in got:
+            f = frame_at(cam_id, t, segs.get(cam_id))
+            if f:
+                open(os.path.join(d, f"{ev_id}-thumb.jpg"), "wb").write(jpeg_filter(f, "scale=640:-2"))
+                got["thumb"] = True
+        try:
+            if cut_clip(cam_id, t - pre, secs, os.path.join(d, ev_id + ".mp4"), segs.get(cam_id)):
+                got["clip"] = True
+        except Exception:
+            pass
+        return got
+
+    kills_out = [dict(c, **keep(c["id"], c["cam"], c["t"], 15, 60)) for c in catches]
+    close_out = [dict({"id": e["id"], "cam": e["cam"], "t": e["t0"], "trap": e["ai"].get("trap"),
+                       "trap_name": tn.get(e["ai"].get("trap")), "desc": e["ai"].get("desc", "")},
+                      **keep(e["id"], e["cam"], e["t0"], 15, 60)) for e in close]
+    best = sorted(visits, key=lambda e: -(e.get("active") or 0))[:10]
+    high = []
+    for e in sorted(best, key=lambda e: e["t0"]):
+        got = keep(e["id"], e["cam"], e["t0"], 2, min(30, int((e.get("t1") or e["t0"]) - e["t0"]) + 6))
+        if got.get("clip") or got.get("thumb"):
+            high.append(dict({"id": e["id"], "cam": e["cam"], "t": e["t0"], "active": e.get("active"),
+                              "desc": (e.get("ai") or {}).get("desc", "")}, **got))
+    maps = []
+    for c in cams:
+        src = os.path.join(THUMBS, f"latest-{c.id}.jpg")
+        if os.path.exists(src):
+            shutil.copyfile(src, os.path.join(d, f"map-{c.id}.jpg"))
+            maps.append(c.id)
+    # one row per night (a night runs noon to noon, local time)
+    nights = {}
+    for e in visits + [e for e in arch if e.get("caught")] + close:
+        k = time.strftime("%Y-%m-%d", local(e["t0"] - 12 * 3600))
+        r = nights.setdefault(k, {"date": k, "hours": [0] * 24, "visits": 0, "caught": 0, "close": 0})
+        if e.get("caught"):
+            r["caught"] += 1
+        elif e.get("kind") == "trap":
+            r["close"] += 1
+        else:
+            r["visits"] += 1
+            r["hours"][local(e["t0"]).tm_hour] += 1
+    usage_roll()
+    days = {time.strftime("%Y-%m-%d", local(start + k * 86400)) for k in range(int((now - start) / 86400) + 2)}
+    usd = sum(v["usd"] for k, v in usage.get("history", {}).items() if k in days) + (usage["usd"] if usage["day"] in days else 0)
+    first = min([e["t0"] for e in visits], default=None)
+    totals = {"nights": max(1, len(nights)), "visits": len(visits), "close_calls": len(close), "caught": len(catches),
+              "hunt_hours": round((catches[0]["t"] - first) / 3600, 1) if catches and first else None,
+              "ai_usd": round(usd, 2), "traps": len(traps())}
+    stats = intel["stats"]["all"]
+    debrief = None
+    if vision_client:
+        try:
+            hm = lambda t: time.strftime("%a %H:%M", local(t))
+            facts = (
+                f"Outcome: {'mission complete' if outcome == 'complete' else 'ended without a catch'}. "
+                f"{totals['nights']} night(s) on watch, {totals['visits']} confirmed rodent visits, "
+                f"{totals['close_calls']} trap(s) fired empty, {totals['caught']} caught. Peak hour {stats['peak_hour']}:00.\n"
+                "Traps (passes nearby / hands-on visits / result / bait): "
+                + "; ".join(f"{t['id']} {t['name']}: {t['passes']}/{t['touched']}/{t['result']}/{t.get('bait') or 'bait not recorded'}"
+                            for t in stats["traps"]) + "\n"
+                "Catches: " + ("; ".join(f"{hm(c['t'])} at {c.get('trap_name') or 'unknown trap'} after {c['sightings_before']} sightings: {c['desc']}"
+                                         for c in catches) or "none") + "\n"
+                "Close calls: " + ("; ".join(f"{hm(c['t'])} {c.get('trap_name') or ''}: {c['desc']}" for c in close_out) or "none") + "\n"
+                "Notable visits: " + "; ".join(f"{hm(h['t'])}: {h['desc']}" for h in high[:8]))
+            frames = [open(os.path.join(d, f"map-{c}.jpg"), "rb").read() for c in maps[:2]]
+            debrief = ask(frames, "You are writing the debrief for a finished rodent-trapping job, for the person who ran it and for "
+                          "anyone doing the next one. The images are the cameras' views of the trap area. The record:\n" + facts +
+                          "\nWrite: `headline`, under 10 words, a little celebratory if something was caught; `story`, 2-3 plain "
+                          "sentences telling what happened in order; `worked`, 2-4 short points on what worked, each grounded in "
+                          "the record; `differently`, 2-4 short concrete points on what to do differently next time. Use only "
+                          "what the record and images show; where bait was not recorded, say nothing about bait.",
+                          DEBRIEF_SCHEMA, model=VISION.get("track_model", "claude-opus-5-5"), effort="medium")
+        except Exception as e:
+            log(f"mission debrief failed: {str(e)[:160]}")
+    out = {"n": n, "slug": slug, "name": name, "outcome": outcome, "preview": preview, "start": start, "end": now,
+           "utc_offset": ALERTS.get("utc_offset", 0), "cams": [{"id": c.id, "label": c.label} for c in cams], "maps": maps,
+           "totals": totals, "kills": kills_out, "close_calls": close_out, "highlights": high,
+           "nights": [nights[k] for k in sorted(nights)], "stats": stats, "traps": traps(),
+           "tracks": [{"cam": e["cam"], "track": e["track"]} for e in visits if e.get("track")][-600:], "debrief": debrief}
+    save_json(os.path.join(d, "mission.json"), out)
+    entry = {"n": n, "slug": slug, "name": name, "outcome": outcome, "start": start, "end": now,
+             "caught": totals["caught"], "visits": totals["visits"], "nights": totals["nights"]}
+    if not preview:
+        save_json(os.path.join(MISSIONS, "index.json"), mission_list() + [entry])
+        shutil.copyfile(SIGHTINGS, os.path.join(d, "sightings.json")) if os.path.exists(SIGHTINGS) else None
+        save_json(SIGHTINGS, [])
+        try:
+            os.unlink(ADVICE)
+        except OSError:
+            pass
+        for c in cams:
+            c.caught_at = 0.0
+        save_json(MISSION, {"n": n + 1, "start": None})
+        build_intel()
+    log(f"mission {'preview' if preview else 'packaged'}: {slug} ({totals['caught']} caught, {totals['visits']} visits)")
+    return entry
+
+
 # --------------------------------------------------------------------- admin
 PRODUCT_SCHEMA = {
     "type": "object",
@@ -1861,6 +2034,8 @@ def admin_state():
                       "limit": VISION.get("max_usd_per_day", 1.0), "history": usage.get("history", {}),
                       "tests_usd": tests.get("usd", 0), "tests_day": tests.get("day")},
             "vision": bool(vision_client), "jobs": len(track_jobs), "now": time.time(),
+            "missions": mission_list(), "mission": mission_now(), "notes": load_json(MISSION_NOTES, {}),
+            "preview": os.path.exists(os.path.join(MISSIONS, "preview", "mission.json")),
             "pause": dict(PAUSE) if paused() else None}
 
 
@@ -1885,6 +2060,36 @@ async def admin(path, head, body, loop):
     if path == "/_admin/resume":
         resume()
         return 200, admin_state()
+    if path in ("/_admin/mission/preview", "/_admin/mission/complete"):
+        final = path.endswith("complete")
+        outcome = "ended" if req.get("outcome") == "ended" else "complete"
+        if final:
+            if halted() and not load_json(MISSION, {}).get("start") and mission_list():
+                return 400, {"error": "the last mission is already closed; resume to start the next"}
+            set_pause(0, halt=True)
+            await asyncio.sleep(6)          # let the recorders close their files
+        try:
+            entry = await loop.run_in_executor(None, package_mission, str(req.get("name", "")), outcome, not final)
+        except Exception as e:
+            log(f"mission packaging failed: {e!r}"[:300])
+            return 500, {"error": "packaging failed: " + str(e)[:160]}
+        if final and str(req.get("notes", "")).strip():
+            save_json(MISSION_NOTES, dict(load_json(MISSION_NOTES, {}), **{entry["slug"]: str(req["notes"])[:2000]}))
+        return 200, dict(admin_state(), done=entry)
+    if path == "/_admin/mission/start":
+        cur = mission_now()
+        if cur["active"]:
+            return 400, {"error": "a mission is already running"}
+        nm = re.sub(r"[^\w .,'&()#/-]", "", str(req.get("name", ""))).strip()[:60]
+        save_json(MISSION, {"n": cur["n"], "start": round(time.time(), 1), "name": nm})
+        resume()
+        log(f"mission {cur['n']} started" + (f": {nm}" if nm else ""))
+        return 200, admin_state()
+    if path == "/_admin/mission/notes":
+        if not any(m["slug"] == req.get("slug") for m in mission_list()):
+            return 404, {"error": "no such mission"}
+        save_json(MISSION_NOTES, dict(load_json(MISSION_NOTES, {}), **{req["slug"]: str(req.get("notes", ""))[:2000]}))
+        return 200, {"ok": True}
     if path == "/_admin/recalibrate":
         if paused():
             return 400, {"error": "paused; resuming recalibrates by itself"}
@@ -1929,7 +2134,8 @@ async def admin(path, head, body, loop):
 
 
 def status():
-    return {"now": time.time(), "audience": audience(), "paused": paused(), "halted": halted(), "cams": [
+    return {"now": time.time(), "audience": audience(), "paused": paused(), "halted": halted(),
+            "mission": {k: v for k, v in mission_now().items() if k != "start"}, "cams": [
         {"id": c.id, "label": c.label, "online": c.online, "since": c.since,
          "rtt_ms": c.rtt and round(c.rtt, 1), "rec": recording(c) and not halted(), "motion": c.motion and not halted()}
         for c in cams]}

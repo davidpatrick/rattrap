@@ -248,6 +248,21 @@ frames from 15 s before to 40 s after, saved in `recordings/strips/` (kept
 after the recordings themselves are pruned) and shown under the catch on the
 kill board.
 
+### Missions
+
+A mission is one campaign, from the first sighting to the end. *Mission
+complete* (or *End without a catch*) in the admin panel halts the system and
+freezes the campaign into `recordings/missions/<slug>/`, with a report page at
+`/mission/?m=<slug>`: the kills and close calls with their play-by-play and a
+one-minute clip each, the heat map with final trap positions, the trap and bait
+scoreboard, sightings night by night, the ten longest visits, and a debrief
+written by the model from that record. *Preview report* builds the same page
+without ending anything. Private notes stay in the admin panel.
+
+Closing a mission resets the live counters. Until the next one is started from
+the admin panel, the front page shows the case files (`/mission/` lists them at
+any time) with a link through to the cameras.
+
 ### Admin panel
 
 `/admin/` is a password-protected page for the things a visitor should not be

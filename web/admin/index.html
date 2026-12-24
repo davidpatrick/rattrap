@@ -77,6 +77,17 @@
   <div class="panel"><div class="row"><span class="big" id="usd">—</span><span class="grow" style="color:var(--mut);font-size:12px" id="usd2"></span></div>
     <div class="bar" id="ubar"><i style="width:0"></i></div><div class="msg" id="umsg" style="margin:0"></div></div>
 
+  <h2>MISSION</h2><div class="sub">completing a mission halts everything and freezes the catches, close calls, map, scoreboard and best clips into a report with its own link · the live counters then start from zero</div>
+  <div class="panel">
+    <div id="mnow" class="sub" style="color:var(--grn-br)"></div>
+    <div class="row" id="mstart" style="display:none;margin-bottom:6px"><button class="pri" id="mgo">START NEXT MISSION</button></div>
+    <label style="margin-top:0">MISSION NAME</label><input id="mname" maxlength="60" placeholder="e.g. The car, December">
+    <label id="mnl">PRIVATE NOTES (ONLY SHOWN HERE)</label><textarea id="mnotes" maxlength="2000"></textarea>
+    <div class="row" style="margin-top:12px"><button id="mprev">PREVIEW REPORT</button><button class="pri" id="mdone">☠ MISSION COMPLETE</button><button class="warn" id="mend">END WITHOUT A CATCH</button></div>
+    <div class="msg" id="mmsg"></div>
+    <div id="mlist"></div>
+  </div>
+
   <div class="row" style="margin-top:26px"><button id="out">SIGN OUT</button></div>
 </div>
 </div>
@@ -149,12 +160,25 @@
         if(a==='del'){if(!confirm('Remove trap '+id+' from the map? Its history stays.'))return;
           api('trap',{id:id,'delete':true}).then(function(j){if(j._code===200){S.traps=j.traps;OPEN=null;render();}else say(j.error||'not removed','bad');});}
       };});});
+    var ml=(S.missions||[]).slice().reverse().map(function(m){return '<div style="margin-top:8px;font-size:12.5px"><a href="../mission/?m='+esc(m.slug)+'" target="_blank" style="color:var(--grn-br)">#'+m.n+' · '+esc(m.name)+'</a> <span style="color:var(--mut)">· '+m.caught+' caught · '+m.visits+' sightings</span>'+(S.notes&&S.notes[m.slug]?'<div style="color:var(--mut);white-space:pre-wrap">'+esc(S.notes[m.slug])+'</div>':'')+'</div>';}).join('');
+    var mn=S.mission||{active:true};$('mnow').textContent=mn.active?'Mission '+mn.n+(mn.name?' · '+mn.name:'')+' is running.':'No mission is running. The site shows the case files. Name the next one and start it when the traps are set.';
+    $('mstart').style.display=mn.active?'none':'flex';[$('mprev'),$('mdone'),$('mend'),$('mnl'),$('mnotes')].forEach(function(b){b.style.display=mn.active?'':'none';});
+    if(mn.active&&mn.name&&!$('mname').value)$('mname').value=mn.name;
+    $('mlist').innerHTML=ml?'<label>PAST MISSIONS</label>'+ml:'';
     /* spend */
     var sp=S.spend,pct=Math.min(100,sp.usd/sp.limit*100);$('usd').textContent='$'+sp.usd.toFixed(2);$('usd2').textContent='of $'+sp.limit.toFixed(2)+' daily limit · '+sp.checks+' checks';
     $('ubar').className='bar'+(pct>=100?' bad':pct>=80?' warn':'');$('ubar').firstChild.style.width=pct+'%';
     var hs=Object.keys(sp.history||{}).sort().slice(-7).map(function(k){return k.slice(5)+' $'+sp.history[k].usd.toFixed(2);});
     $('umsg').textContent=(sp.tests_usd?'tests: $'+sp.tests_usd.toFixed(2)+(sp.tests_day===sp.day?' today':' on '+sp.tests_day)+' (not counted)':'no test spend')+(hs.length?' · last days: '+hs.join(', '):'');
   }
+  function mission(path,outcome){var bs=[$('mprev'),$('mdone'),$('mend')],say=function(t,c){$('mmsg').innerHTML=t;$('mmsg').className='msg '+(c||'');};
+    if(path==='complete'&&!confirm((outcome==='complete'?'Complete':'End')+' the mission? Everything halts, the report is built and the live counters reset.'))return;
+    bs.forEach(function(b){b.disabled=true;});say('building the report… this takes a minute or two');
+    api('mission/'+path,{name:$('mname').value,notes:$('mnotes').value,outcome:outcome}).then(function(j){bs.forEach(function(b){b.disabled=false;});
+      if(j._code!==200)return say(esc(j.error||'failed'),'bad');S=j;render();
+      say((path==='preview'?'preview ready: ':'mission closed: ')+'<a href="../mission/?m='+esc(j.done.slug)+'" target="_blank">open the report</a>','ok');});}
+  $('mgo').onclick=function(){api('mission/start',{name:$('mname').value}).then(function(j){if(j._code===200){S=j;$('mname').value='';render();$('mmsg').textContent='started · recording again · the traps are recalibrated once the view is quiet';$('mmsg').className='msg ok';}else{$('mmsg').textContent=j.error||'failed';$('mmsg').className='msg bad';}});};
+  $('mprev').onclick=function(){mission('preview','complete');};$('mdone').onclick=function(){mission('complete','complete');};$('mend').onclick=function(){mission('complete','ended');};
   $('recal').onclick=function(){var b=this;b.disabled=true;api('recalibrate',{}).then(function(j){$('rmsg').textContent=j.note||j.error||'';$('rmsg').className='msg grow '+(j._code===200?'ok':'bad');setTimeout(function(){b.disabled=false;},60000);});};
   setInterval(function(){if(S&&!Object.keys(DIRTY).length&&!Object.keys(FOUND).length)load();},30000);
   load();

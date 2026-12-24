@@ -248,6 +248,16 @@
   .strip .sc{overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--line)}.strip .si{position:relative;width:2640px;line-height:0}.strip img{width:100%;display:block}
   .strip .sl{position:absolute;inset:auto 0 0 0;display:grid;grid-template-columns:repeat(12,1fr);line-height:1}.strip .sl span{font-family:var(--pix);font-size:17px;color:var(--grn-br);background:rgba(0,0,0,.65);padding:2px 6px;justify-self:start}
   .strip .sl span.z{color:#fff;background:var(--red)}
+  #idle{position:fixed;inset:0;z-index:39;background:var(--bg);overflow:auto;padding:28px 14px 40px}
+  #idle>*{max-width:760px;margin-left:auto;margin-right:auto}
+  .idlehead{border:1px solid var(--line);background:var(--panel);text-align:center;padding:22px 10px}.idlehead .s{font-size:11px;letter-spacing:3px;color:var(--mut)}
+  .idlehead .b{font-family:var(--pix);font-size:44px;line-height:1;letter-spacing:4px;color:var(--grn-br);margin:6px 0 8px;text-shadow:0 0 12px rgba(52,255,120,.5)}
+  .idleh{font-family:var(--pix);font-size:26px;letter-spacing:4px;color:var(--grn-br);margin-top:26px;margin-bottom:8px}
+  .idlelist a{display:flex;align-items:center;gap:12px;border:1px solid var(--line);border-left:3px solid var(--red);background:var(--panel);padding:13px 12px;margin-bottom:8px;text-decoration:none}
+  .idlelist a.e{border-left-color:var(--grn-dim)}.idlelist span{flex:1;min-width:0}
+  .idlelist b{display:block;font-family:var(--pix);font-weight:normal;font-size:24px;line-height:1;letter-spacing:1.5px;color:var(--grn-br)}.idlelist small{color:var(--mut);font-size:11.5px}
+  .idlelist i{font-style:normal;font-size:10.5px;letter-spacing:1.5px;color:var(--mut);white-space:nowrap}
+  #idlecams{display:block;margin-top:24px;background:none;border:1px solid var(--line);color:var(--mut);font:inherit;font-size:11.5px;letter-spacing:2px;padding:10px 14px;cursor:pointer}
   .evrow.cur{outline:1px solid var(--grn);background:#10301d}.evrow.sndrow{border-left-color:#7fd4ff}.tl-snd{background:#7fd4ff!important;box-shadow:0 0 6px #7fd4ff}.tl-snd:after{border-top-color:#7fd4ff!important}
   .evday{font-size:11px;color:var(--mut);letter-spacing:2px;margin:12px 0 6px;border-bottom:1px solid var(--line);padding-bottom:4px}
   .evrow img{width:96px;height:54px}
@@ -321,6 +331,12 @@
       <div id="aud" class="on"></div>
     </div>
   </header>
+  <div id="idle" style="display:none">
+    <div class="idlehead"><div class="s">STATUS</div><div class="b">NO ACTIVE MISSION</div><div class="s" id="idletot"></div></div>
+    <div class="idleh">CASE FILES</div>
+    <div class="idlelist" id="idlelist"></div>
+    <button id="idlecams">VIEW THE CAMERAS ANYWAY →</button>
+  </div>
   <div id="pausebar" style="display:none;border:1px solid var(--amber);color:var(--amber);font-size:11.5px;letter-spacing:2px;text-align:center;padding:6px;margin:8px 0">❚❚ MONITORING PAUSED · STILL RECORDING</div>
 
   <div id="live">
@@ -382,7 +398,7 @@
   </div>
 
   <div id="intel" style="display:none">
-    <div class="killboard" id="killboard"></div>
+    <div class="killboard" id="killboard"></div><a href="mission/" style="display:block;text-align:right;font-size:10.5px;letter-spacing:1.5px;color:var(--mut);margin:2px 0 0">PAST MISSIONS →</a>
     <div class="evbar" id="inbar"></div>
     <div class="kpis" id="inkpis"></div>
     <h3 class="inh">WHERE THEY GO</h3><div class="insub" id="inmapsub"></div>
@@ -458,7 +474,19 @@
   function stTick(){var u=$('upt'),c=camSt(selCam);
     if(!c){u.className='unk';u.textContent='LINK ?';return;}
     u.className=c.online?'on':'off';u.textContent=(c.online?'UP ':'DOWN ')+dur(now()/1000-c.since);}
-  function stApply(){$('pausebar').style.display=ST&&ST.paused?'block':'none';$('pausebar').textContent=ST&&ST.halted?'■ HALTED · NOT RECORDING':'❚❚ MONITORING PAUSED · STILL RECORDING';
+  /* no mission running: the front page is the archive of finished ones */
+  var idleSeen=false,idleOff=false;
+  document.addEventListener('click',function(e){if(e.target&&e.target.id==='idlecams'){idleOff=true;idleCheck();}});
+  function idleCheck(){var on=!!(ST&&ST.mission&&ST.mission.active===false)&&!idleOff,el=$('idle');
+    if(!on){el.style.display='none';idleSeen=false;return;}
+    if(idleSeen)return;idleSeen=true;el.style.display='block';
+    fetch('clips/missions/index.json',{cache:'no-store'}).then(function(r){return r.ok?r.json():[];}).catch(function(){return [];}).then(function(L){var h='';
+      var MON=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+      L.slice().reverse().forEach(function(m){var d=new Date(m.end*1000),won=m.outcome==='complete';
+        h+='<a class="'+(won?'':'e')+'" href="mission/?m='+esc(m.slug)+'">'+skull(2.4,won?'':'dim')+'<span><b>#'+p(m.n)+' · '+esc(m.name)+'</b><small>'+d.getDate()+' '+MON[d.getMonth()]+' '+d.getFullYear()+' · '+m.caught+' caught · '+m.visits+' sightings · '+m.nights+' night'+(m.nights===1?'':'s')+'</small></span><i>REPORT →</i></a>';});
+      $('idlelist').innerHTML=h||'<div style="color:var(--mut)">No missions on file yet.</div>';
+      var k=0,v=0;L.forEach(function(m){k+=m.caught;v+=m.visits;});$('idletot').textContent=L.length+' MISSION'+(L.length===1?'':'S')+' · '+k+' CAUGHT · '+v+' SIGHTINGS';});}
+  function stApply(){idleCheck();$('pausebar').style.display=ST&&ST.paused?'block':'none';$('pausebar').textContent=ST&&ST.halted?'■ HALTED · NOT RECORDING':'❚❚ MONITORING PAUSED · STILL RECORDING';
     var ok=!!ST,on=0,rec=0,n=ok?ST.cams.length:0;
     if(ok)ST.cams.forEach(function(c){if(c.online)on++;if(c.rec)rec++;
       var T=TILES[c.id];if(!T)return;
