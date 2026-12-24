@@ -196,9 +196,29 @@ reached 700 to 5,000. The trigger is `snap_level` (3000) and at least 30 times
 the background, so a few other bangs a night also trigger a look; the vision
 check dismisses those for about a cent each. `"snap": false` turns it off.
 
-Two things the first real night taught the trap watch: a live rat sitting next to
-a trap is reported as `animal_present`, not a catch, and a reported catch is
-looked at again 20 seconds later before any alert goes out.
+What the first real nights taught the trap watch:
+
+- A live rat sitting next to a trap is `animal_present`, not a catch, and a
+  reported catch is looked at again 20 seconds later before any alert goes out.
+- The first real catch was missed for five hours. The rat dragged the trap to
+  the edge of the view, and every check, judged on its own, said "a rodent is
+  in view, free". Three changes fixed it on the recorded frames:
+  the check now gets a 2x close-up of the part of the scene that changed; it is
+  told what is already known (a snap was heard N minutes ago, the last N checks
+  of this still scene each found an animal); and if three checks in a row over
+  ten minutes find an animal in a scene where nothing moves, that is counted as
+  a catch whatever the model says.
+- After a catch is reported the model is told so, and the body lying in view
+  stops triggering new checks.
+
+### Kill board
+
+Catches are kept for good in `recordings/sightings.json`. The INTEL tab opens
+with the tally under a skull and crossbones: time since the last catch, how long
+from first sighting to catch, how many sightings it took, and how many live
+sightings there have been since (the "is there another one?" number). A skull
+counter sits in the header, and catches are marked with a skull in the events
+list and on the timeline.
 
 ### INTEL: where they go and which traps work
 
@@ -258,9 +278,10 @@ cost. Preview it with `docker compose exec rattrap python /opt/rattrap/rattrap.p
 
 ## Notes and limits
 
-- A recorder that stops writing while its process stays alive (seen when a
-  camera's stream reconnected with broken timestamps) is restarted after about a
-  minute and a half.
+- Cameras on weak Wi-Fi reconnect often, and each reconnect restarts the
+  stream's timestamps. All ffmpeg readers therefore take wall-clock timestamps;
+  a recorder that still stops writing is restarted after about a minute and a
+  half, and any reader holding more than 400 MB is restarted.
 
 - Motion detection is frame differencing. It cannot tell a rat from a person or
   a lamp switching on; the snapshot tells you what moved. Tune `px` / `min` /

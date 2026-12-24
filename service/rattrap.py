@@ -97,6 +97,9 @@ class Cam:
         self.last_rat_alert = 0.0
         self.last_trap = 0.0
         self.ref_jpg = None                 # the still scene, as the trap watch last saw it
+        self.heard_at = 0.0                 # when a snap was last heard
+        self.still_n, self.still_since = 0, 0.0   # still-scene checks in a row that found an animal
+        self.caught_at = 0.0                # when a catch was last reported here
 
 
 cams = []
@@ -315,7 +318,7 @@ async def watch(cam):
 # ----------------------------------------------------------------- recording
 async def record(cam):
     args = ["ffmpeg", "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp",
-            "-i", f"{RTSP_LOCAL}/{cam.id}",
+            "-use_wallclock_as_timestamps", "1", "-i", f"{RTSP_LOCAL}/{cam.id}",
             "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "32k",
             "-af", "aresample=async=1",
             "-f", "segment", "-segment_time", str(SEGMENT), "-segment_atclocktime", "1",
@@ -606,11 +609,32 @@ def intel_stats(arch, since):
     return st
 
 
+def kills(arch, now):
+    """The catches, each with the hunt that led to it, and what has been seen since the last."""
+    seen = sorted((e["t0"], e["cam"], e.get("active") or 0) for e in arch
+                  if e.get("rat") and e.get("kind") != "trap")
+    sights = [t for t, _, _ in seen]
+    names = {t["id"]: t.get("name", "trap") for t in traps()}
+    out, prev = [], 0.0
+    for e in sorted((e for e in arch if e.get("caught")), key=lambda e: e["t0"]):
+        before = [t for t in sights if prev < t <= e["t0"]]
+        trap = (e.get("ai") or {}).get("trap")
+        out.append({"id": e["id"], "cam": e["cam"], "t": e["t0"], "trap": trap, "trap_name": names.get(trap),
+                    "desc": (e.get("ai") or {}).get("desc", ""), "sightings_before": len(before),
+                    "first_seen": before[0] if before else None})
+        prev = e["t0"]
+    # sightings after the last catch: is there another one?
+    # (a body in view keeps tripping brief "sightings" on its own camera: those have under
+    # three seconds of movement, where every live visit measured so far had more)
+    since = [t for t, c, act in seen if t > prev + 60 and (c != out[-1]["cam"] or act >= 3)] if out else []
+    return {"catches": out, "since": {"sightings": len(since), "last": since[-1] if since else None}}
+
+
 def build_intel():
     now = time.time()
     arch = load_json(SIGHTINGS, [])
     out = {"generated": now, "utc_offset": ALERTS.get("utc_offset", 0),
-           "traps": traps(), "advice": load_json(ADVICE, None),
+           "traps": traps(), "advice": load_json(ADVICE, None), "kills": kills(arch, now),
            "stats": {"1": intel_stats(arch, now - 86400), "7": intel_stats(arch, now - 7 * 86400),
                      "all": intel_stats(arch, 0)},
            "visits": [{"id": e["id"], "cam": e["cam"], "t0": e["t0"], "t1": e.get("t1"),
@@ -675,16 +699,47 @@ def vision_budget_ok():
     return ok
 
 
-def grab_frame(cam, width=1280):
-    """One JPEG of the main stream, scaled down so a check costs fewer tokens."""
+def jpeg_filter(data, vf, fmt=("-q:v", "4", "-f", "mjpeg")):
+    return subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "mjpeg", "-i", "pipe:0",
+                           "-vf", vf, "-frames:v", "1", *fmt, "pipe:1"],
+                          input=data, capture_output=True, timeout=20).stdout
+
+
+def grab_both(cam, width=1280):
+    """One frame of the main stream: (scaled down so a check costs fewer tokens, full size)."""
     with urllib.request.urlopen(f"{GO2RTC}/api/frame.jpeg?src={cam.id}", timeout=12) as r:
         data = r.read()
     if data[:2] != b"\xff\xd8":
         raise ValueError("no frame")
-    out = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "mjpeg", "-i", "pipe:0",
-                          "-vf", f"scale={width}:-2", "-q:v", "4", "-frames:v", "1", "-f", "mjpeg", "pipe:1"],
-                         input=data, capture_output=True, timeout=20).stdout
-    return out if out[:2] == b"\xff\xd8" else data
+    out = jpeg_filter(data, f"scale={width}:-2")
+    return (out if out[:2] == b"\xff\xd8" else data), data
+
+
+def grab_frame(cam, width=1280):
+    return grab_both(cam, width)[0]
+
+
+def closeup(before, after, full, mask=()):
+    """The part of the scene that changed most, enlarged 2x from the full-size frame, or None.
+    A catch at the edge of the view is a few dozen pixels in the scaled frame."""
+    try:
+        gray = [bytearray(jpeg_filter(j, f"scale={MW}:{MH}:flags=area,format=gray", ("-f", "rawvideo")))
+                for j in (before, after)]
+        if len(gray[0]) != MW * MH or len(gray[1]) != MW * MH:
+            return None
+        for g in gray:
+            for x0, y0, x1, y1 in mask:
+                for row in range(int(y0 * MH), min(MH, int(y1 * MH + 0.999))):
+                    a, b = row * MW + int(x0 * MW), row * MW + min(MW, int(x1 * MW + 0.999))
+                    g[a:b] = bytes(b - a)
+        pos = centroid(gray[1], gray[0], MOTION["px"])
+        if not pos:
+            return None
+        x, y = min(0.5, max(0.0, pos[0] - 0.25)), min(0.5, max(0.0, pos[1] - 0.25))
+        out = jpeg_filter(full, f"crop=iw/2:ih/2:iw*{x:.3f}:ih*{y:.3f},scale={FW}:-2")
+        return out if out[:2] == b"\xff\xd8" else None
+    except Exception:
+        return None
 
 
 def ask(frames, prompt, schema):
@@ -735,20 +790,52 @@ TRAP_SCHEMA = {
 }
 TRAP_PROMPT = (
     "Two frames from the same fixed security camera watching rodent traps: the first is the "
-    "scene BEFORE, the second is the scene NOW. Nothing is moving in either. Compare the traps "
-    "closely. `caught_rodent`: a rat or mouse is now held in or under a trap, or shut inside a "
-    "cage trap. `trap_sprung_empty`: a snap trap has fired (its bar or jaw is closed, or the trap "
-    "has jumped, flipped or been thrown out of place, often knocking its neighbours) or a cage "
-    "door has closed, with no animal held. `bait_changed`: bait is gone or moved. `trap_moved`: a "
-    "trap has shifted or tipped without firing. `animal_present`: a live, free rat or mouse is in "
-    "view, even right beside or on a trap; that is not a catch. "
-    "`object_moved`: something else changed. `lighting_only`: only brightness, exposure, noise or "
-    "the on-screen clock differ. `no_change`: the scenes match. Report a catch only if you can see "
-    "the animal. `trap`: the letter of the trap involved, or `none`. `description`: under 20 "
+    "scene BEFORE, the second is the scene NOW. Each was taken when nothing in view had moved "
+    "for at least ten seconds. A third image, if there is one, is an enlarged view of the part of "
+    "the second frame that changed most. Compare the traps closely. `caught_rodent`: a rat or "
+    "mouse is held in or under a trap, shut inside a cage trap, or lying still with its head or "
+    "body at a trap. That includes a trap the animal has dragged out of place, and an animal "
+    "partly outside the frame. `trap_sprung_empty`: a snap trap has fired (its bar or jaw is "
+    "closed, or the trap has jumped, flipped or been thrown out of place, often knocking its "
+    "neighbours) or a cage door has closed, with no animal held or lying at it. `bait_changed`: "
+    "bait is gone or moved. `trap_moved`: a trap has shifted or tipped without firing. "
+    "`animal_present`: a rat or mouse is in view but clearly away from every trap and looks "
+    "alive and free. `object_moved`: something else changed. `lighting_only`: only brightness, "
+    "exposure, noise or the on-screen clock differ. `no_change`: the scenes match. Report a "
+    "catch only if you can see the animal. `trap`: the letter of the trap involved, or `none` "
+    "(the listed positions may be out of date if traps were moved). `description`: under 20 "
     "words, which trap and what changed.")
 TRAP_HEARD = ("A loud snap was heard in this space a few seconds before the second frame, so a "
               "trap has probably just fired: look for it. ")
-TRAP_TITLES = {"caught_rodent": "CAUGHT on {}", "trap_sprung_empty": "Trap sprung on {}"}
+TRAP_TITLES = {"caught_rodent": "\u2620 CAUGHT on {}", "trap_sprung_empty": "Trap sprung on {}"}
+
+
+def trap_context(cam, now, heard):
+    """What earlier checks and the microphone already know, in words for the vision model."""
+    ctx = ""
+    if heard:
+        ctx += TRAP_HEARD
+    elif now - cam.heard_at < 1800:
+        ctx += f"A loud snap was heard in this space {max(1, int((now - cam.heard_at) / 60))} minutes ago. "
+    if cam.still_n:
+        ctx += (f"The last {cam.still_n} checks of this still scene, over "
+                f"{max(1, int((now - cam.still_since) / 60))} minutes, each found an animal in view. "
+                "A free, live rodent does not hold still in the open that long: if it is in about "
+                "the same place now, it is caught, injured or dead, which is `caught_rodent`. ")
+    if now - cam.caught_at < 43200:
+        ctx += (f"A catch was already reported here {max(1, int((now - cam.caught_at) / 60))} minutes "
+                "ago, and that animal may still be in view; it is not news. Answer `no_change` "
+                "unless something else has happened. ")
+    return ctx
+
+
+def trap_judge(cam, before, after, full, heard, now):
+    """One comparison, with a close-up and what is already known."""
+    frames = [before, after]
+    zoom = closeup(before, after, full, cam.mcfg.get("mask", ()))
+    if zoom:
+        frames.append(zoom)
+    return ask(frames, trap_text(cam.id) + trap_context(cam, now, heard) + TRAP_PROMPT, TRAP_SCHEMA)
 
 
 def refresh_ref(cam):
@@ -762,18 +849,17 @@ def trap_review(cam, loop, changed, heard=False):
     """Worker thread: the still scene differs from the last reference, or a snap was heard;
     ask what changed."""
     before = cam.ref_jpg
-    prompt = trap_text(cam.id) + (TRAP_HEARD if heard else "") + TRAP_PROMPT
     try:
         if heard:
             time.sleep(2.5)       # let whatever jumped come to rest
-        after = grab_frame(cam)
-        v = ask([before, after], prompt, TRAP_SCHEMA)
-        if v["change"] == "caught_rodent":
-            # a rat sitting by a trap looks like a catch in one frame: is it still there, held?
+        after, full = grab_both(cam)
+        v = trap_judge(cam, before, after, full, heard, time.time())
+        if v["change"] == "caught_rodent" and not cam.still_n:
+            # a rat sitting by a trap looks like a catch in one frame: is it still there?
             time.sleep(20)
-            after = grab_frame(cam)
+            after, full = grab_both(cam)
             v2 = ask([before, after], trap_text(cam.id) + "The second frame was taken 20 seconds "
-                     "after a possible catch; a caught animal is still held in the same trap. "
+                     "after a possible catch; a caught animal is still in the same place. "
                      + TRAP_PROMPT, TRAP_SCHEMA)
             if v2["change"] != "caught_rodent":
                 log(f"{cam.id}: possible catch not confirmed 20 s later ({v2['change']})")
@@ -781,14 +867,26 @@ def trap_review(cam, loop, changed, heard=False):
     except Exception as e:
         log(f"{cam.id}: trap check failed: {str(e)[:200]}")
         return
+    now = time.time()
     why = "snap heard" if heard else f"{changed} px changed"
     log(f"{cam.id}: trap check ({why}): {v['change']} ({v['confidence']}) {v['description'][:90]}")
     if v["change"] == "animal_present":
-        return                    # keep the earlier reference; the rodent check covers the visit
+        if not cam.still_n:
+            cam.still_since = now
+        cam.still_n += 1
+        if cam.still_n < 3 or now - cam.still_since < 600:
+            return                # keep the earlier reference; the rodent check covers the visit
+        # the scene has been still, with the animal in it, check after check: it is not leaving
+        v = dict(v, change="caught_rodent", confidence="medium",
+                 description=f"Animal motionless in view for {int((now - cam.still_since) / 60)} minutes. "
+                             + v["description"])
+        log(f"{cam.id}: counted as a catch: {v['description'][:90]}")
+    cam.still_n = 0
     cam.ref_jpg = after
+    if v["change"] == "caught_rodent" and v["confidence"] != "low":
+        cam.caught_at = now
     if v["change"] in ("no_change", "lighting_only") or v["confidence"] == "low" and v["change"] == "object_moved":
         return
-    now = time.time()
     caught = v["change"] == "caught_rodent" and v["confidence"] != "low"
     ev = {"id": f"{cam.id}-{int(now * 1000)}", "cam": cam.id, "t0": round(now, 1), "t1": round(now + 1, 1),
           "peak": 0, "kind": "trap", **({"heard": True} if heard else {}),
@@ -826,7 +924,7 @@ def build_report(now=None):
     traps = [e for e in recent if e.get("kind") == "trap" and not e.get("caught")]
     other = [e for e in recent if not e.get("rat") and e.get("kind") != "trap"]
     if caught:
-        lines.append("CAUGHT: " + "; ".join(f"{label.get(e['cam'], e['cam'])} {hm(e['t0'])}" for e in caught))
+        lines.append("\u2620 CAUGHT: " + "; ".join(f"{label.get(e['cam'], e['cam'])} {hm(e['t0'])}" for e in caught))
     if rats:
         per = {}
         for e in rats:
@@ -845,7 +943,7 @@ def build_report(now=None):
                      f" (daily limit ${VISION.get('max_usd_per_day', 1.0):.2f})")
     best = (caught or rats or [None])[-1]
     cam = next((c for c in cams if best and c.id == best["cam"]), cams[0])
-    title = "RATTRAP: " + (f"{len(caught)} caught" if caught else f"{len(rats)} sighting{'s' if len(rats) != 1 else ''}" if rats else "quiet night")
+    title = "RATTRAP: " + (f"\u2620 {len(caught)} caught" if caught else f"{len(rats)} sighting{'s' if len(rats) != 1 else ''}" if rats else "quiet night")
     return title, "\n".join(lines)[:1000], cam, best or {"id": "latest-" + cam.id, "t0": now}
 
 
@@ -1053,7 +1151,7 @@ def on_bang(cam, level, loop):
     mapped = traps()
     for c in cams:
         if c.online and c.ref_jpg is not None and (not mapped or traps_for(c.id)):
-            c.last_trap = now
+            c.last_trap = c.heard_at = now
             loop.run_in_executor(None, trap_review, c, loop, 0, True)
 
 
@@ -1072,7 +1170,7 @@ async def listen(cam):
         p = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         procs.add(p)
-        det = Bang(VISION.get("snap_level", 3000))
+        det = Bang(VISION.get("snap_level", 2200))
         t, got = time.monotonic(), 0
         try:
             while True:

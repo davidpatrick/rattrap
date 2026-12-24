@@ -217,6 +217,27 @@
   .evbar button{font-family:var(--mono);font-size:11px;letter-spacing:1px;padding:6px 9px;background:var(--panel);border:1px solid var(--grn-dim);color:var(--mut);cursor:pointer}
   .evbar button.sel{color:#eaffef;border-color:var(--grn);background:#10301d}
   #events{max-height:none;overflow:visible}
+  .skull{fill:var(--red);filter:drop-shadow(0 0 4px rgba(255,77,71,.6));flex:none}.skull.dim{fill:var(--grn-dim);filter:none}.skull.in{vertical-align:-1px;margin-right:2px}
+  .killchip{display:none;align-items:center;gap:5px;margin-left:auto;cursor:pointer;padding:2px 7px;border:1px solid var(--red);background:rgba(255,77,71,.08)}
+  .killchip b{font-family:var(--pix);font-weight:normal;font-size:20px;color:var(--red);line-height:1}.killchip.on{display:flex}.killchip.on+.sight{margin-left:8px}
+  .killboard{margin:12px 0 4px;border:1px solid var(--red);background:linear-gradient(180deg,rgba(255,77,71,.10),rgba(255,77,71,.02));padding:14px 12px}
+  .killboard.none{display:flex;align-items:center;gap:14px;border-color:var(--line);background:var(--panel);color:var(--mut);font-size:12px}
+  .killboard.none b{display:block;font-family:var(--pix);font-weight:normal;font-size:22px;letter-spacing:2px;color:var(--mut)}
+  .khead{display:flex;align-items:center;gap:16px}
+  .kcount b{font-family:var(--pix);font-weight:normal;font-size:64px;line-height:.9;color:var(--red);text-shadow:0 0 14px rgba(255,77,71,.55)}
+  .kcount span{font-family:var(--pix);font-size:30px;letter-spacing:3px;color:var(--red);margin-left:10px}
+  .ktally{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+  .kstats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:12px}
+  .kstats div{background:rgba(0,0,0,.35);border:1px solid var(--line);padding:8px 4px;text-align:center}
+  .kstats b{display:block;font-family:var(--pix);font-weight:normal;font-size:24px;color:var(--grn-br);line-height:1}
+  .kstats i{display:block;font-style:normal;font-size:8.5px;color:var(--mut);letter-spacing:.8px;margin-top:4px}
+  .kstats .q b{color:var(--grn-br)}.kstats .w b,.kstats .w i{color:var(--amber)}
+  .kill{display:flex;align-items:center;gap:10px;margin-top:10px;padding:8px;border:1px solid var(--line);border-left:3px solid var(--red);background:rgba(0,0,0,.35);cursor:pointer;font-size:12px;line-height:1.45}
+  .kill img{width:96px;aspect-ratio:16/9;object-fit:cover;flex:none}.kill div{flex:1;color:var(--mut)}.kill b{color:var(--red);font-weight:normal}
+  .kill .kt{color:var(--grn-br)}.kill .dur{color:var(--mut);white-space:nowrap}
+  .killrow{border-color:var(--red)!important;background:rgba(255,77,71,.07)!important}
+  .tl-kill{width:2px;z-index:3}.tl-kill:after{display:none}.tl-kill .skull{position:absolute;top:-11px;left:-8px}
+  @media(max-width:520px){.kstats{grid-template-columns:repeat(2,1fr)}.kcount b{font-size:54px}}
   .evrow.cur{outline:1px solid var(--grn);background:#10301d}.evrow.sndrow{border-left-color:#7fd4ff}.tl-snd{background:#7fd4ff!important;box-shadow:0 0 6px #7fd4ff}.tl-snd:after{border-top-color:#7fd4ff!important}
   .evday{font-size:11px;color:var(--mut);letter-spacing:2px;margin:12px 0 6px;border-bottom:1px solid var(--line);padding-bottom:4px}
   .evrow img{width:96px;height:54px}
@@ -309,7 +330,7 @@
     <div class="tab sel" data-t="live">▸ LIVE</div>
     <div class="tab" data-t="playback">◂▸ PLAYBACK</div>
     <div class="tab" data-t="intel">▸ INTEL</div>
-    <div class="sight" id="sightCount" title="rodent sightings in the last 24 hours; one animal can be seen many times">SIGHTINGS 24H: 0</div>
+    <div class="killchip" id="killChip" title="rodents caught"></div><div class="sight" id="sightCount" title="rodent sightings in the last 24 hours; one animal can be seen many times">SIGHTINGS 24H: 0</div>
   </div>
 
   <div id="playback">
@@ -350,6 +371,7 @@
   </div>
 
   <div id="intel" style="display:none">
+    <div class="killboard" id="killboard"></div>
     <div class="evbar" id="inbar"></div>
     <div class="kpis" id="inkpis"></div>
     <h3 class="inh">WHERE THEY GO</h3><div class="insub" id="inmapsub"></div>
@@ -638,7 +660,7 @@
       h+='<div class="tl-rec'+(r.live?' wr':'')+'" style="left:'+x0+'%;width:'+(x1-x0)+'%"'+(r.live?' title="still recording — playable when this segment closes"':'')+'></div>';});
     EV.forEach(function(e){if(e.cam!==pbCam||e.kind!=='motion')return;var e1=e.t1||now();if(e1<a||e.t0>b)return;var x0=Math.max(0,fx(e.t0)),x1=Math.min(100,fx(e1));
       h+='<div class="tl-mot" style="left:'+x0+'%;width:'+(x1-x0)+'%"></div>';});
-    EV.forEach(function(e){if(e.rat&&e.cam===pbCam&&e.t0>=a&&e.t0<=b)h+='<div class="tl-sight" style="left:'+fx(e.t0)+'%"></div>';});
+    EV.forEach(function(e){if(e.rat&&e.cam===pbCam&&e.t0>=a&&e.t0<=b)h+='<div class="tl-sight'+(e.caught?' tl-kill':'')+'" style="left:'+fx(e.t0)+'%">'+(e.caught?skull(1):'')+'</div>';});
     EV.forEach(function(e){if((e.kind==='sound'||e.heard)&&e.t0>=a&&e.t0<=b)h+='<div class="tl-sight tl-snd" style="left:'+fx(e.t0)+'%"></div>';});
     var n=now();if(n<b)h+='<div class="tl-future" style="left:'+Math.max(0,fx(n))+'%;right:0"></div>';
     h+='<div class="tl-ghost" id="tlghost"></div><div class="tl-head" id="tlhead"></div>';
@@ -693,17 +715,38 @@
     rows.slice(0,400).forEach(function(r){var d=new Date(r.t),dk=midnight(r.t);
       if(dk!==lastDay){lastDay=dk;var hd=document.createElement('div');hd.className='evday';hd.textContent=(dk===midnight(n)?'TODAY · ':dk===midnight(n-86400000)?'YESTERDAY · ':'')+dayLabel(d);box.appendChild(hd);}
       var row=document.createElement('div');
-      if(r.kind==='m'){var e=r.e,on=!e.t1,len=((e.t1||n)-e.t0)/1000;row.className=(e.rat?'evrow sightrow':e.kind==='sound'?'evrow sndrow':'evrow motrow')+(e.t0===evSel?' cur':'');var what=e.ai?'<br><span class="ai">'+esc(e.ai.desc)+'</span>':'';
+      if(r.kind==='m'){var e=r.e,on=!e.t1,len=((e.t1||n)-e.t0)/1000;row.className=(e.caught?'evrow sightrow killrow':e.rat?'evrow sightrow':e.kind==='sound'?'evrow sndrow':'evrow motrow')+(e.t0===evSel?' cur':'');var what=e.ai?'<br><span class="ai">'+esc(e.ai.desc)+'</span>':'';
         row.innerHTML='<img loading="lazy" alt="" src="clips/thumbs/'+e.id+'.jpg" onerror="this.style.visibility=\'hidden\'">'+
-          '<span class="tm">'+hms(d)+'</span><span class="mt"><b>'+(e.caught?'RAT CAUGHT':e.kind==='trap'?(e.ai&&e.ai.subject==='trap_sprung_empty'?'TRAP SPRUNG':'TRAP CHANGE'):e.kind==='sound'?'LOUD SNAP HEARD':e.rat?'RAT DETECTED':'MOTION')+(e.heard?' · HEARD':'')+'</b> · '+camLabel(e.cam)+what+'<br>'+(e.kind!=='motion'?'':on?'<span class="now">● HAPPENING NOW</span>':shortDur(len)+' <span class="pk" title="how much of the frame moved"><i style="width:'+Math.min(100,e.peak*12)+'%"></i></span>')+'</span><span class="dur">▸ replay</span>';
+          '<span class="tm">'+hms(d)+'</span><span class="mt"><b>'+(e.caught?skull(1,'in')+' RAT CAUGHT':e.kind==='trap'?(e.ai&&e.ai.subject==='trap_sprung_empty'?'TRAP SPRUNG':'TRAP CHANGE'):e.kind==='sound'?'LOUD SNAP HEARD':e.rat?'RAT DETECTED':'MOTION')+(e.heard?' · HEARD':'')+'</b> · '+camLabel(e.cam)+what+'<br>'+(e.kind!=='motion'?'':on?'<span class="now">● HAPPENING NOW</span>':shortDur(len)+' <span class="pk" title="how much of the frame moved"><i style="width:'+Math.min(100,e.peak*12)+'%"></i></span>')+'</span><span class="dur">▸ replay</span>';
         row.onclick=function(){if(on&&e.kind==='motion'){goTab('live');selectCam(e.cam);}else{jump(e.cam,e.t0);renderEvents();}};}
       box.appendChild(row);shown++;});
     if(rows.length>shown){var more=document.createElement('div');more.className='evempty';more.textContent='showing the newest '+shown+' of '+rows.length+' events';box.appendChild(more);}}
 
+  /* ---------- the kill board ---------- */
+  var SKULL=["XX.............XX","XXX...XXXXX...XXX",".XXX.XXXXXXX.XXX.","....XXXXXXXXX....","....XX..X..XX....","....XX..X..XX....","....XXXX.XXXX....",".....XXXXXXX.....",".....X.X.X.X.....",".XXX..XXXXX..XXX.","XXX...........XXX","XX.............XX"];
+  function skull(px,cls){var r='';SKULL.forEach(function(row,y){for(var x=0;x<row.length;x++)if(row[x]==='X')r+='<rect x="'+x+'" y="'+y+'" width="1.04" height="1.04"/>';});
+    return '<svg class="skull '+(cls||'')+'" viewBox="0 0 17 12" width="'+px*17+'" height="'+px*12+'" shape-rendering="crispEdges" aria-label="skull and crossbones">'+r+'</svg>';}
+  function ago(ms){var m=Math.round((now()-ms)/60000);return m<60?m+' MIN':m<2880?Math.round(m/60)+' H':Math.round(m/1440)+' DAYS';}
+  function span(ms){var m=Math.round(ms/60000);return m<90?m+' MIN':m<2880?(m/60).toFixed(m<600?1:0)+' H':Math.round(m/1440)+' DAYS';}
+  function renderKills(){var k=IN&&IN.kills,box=$('killboard'),chip=$('killChip');if(!box)return;
+    var cs=k?k.catches:[],n=cs.length;
+    chip.classList.toggle('on',n>0);chip.innerHTML=skull(1.4)+'<b>'+n+'</b>';chip.onclick=function(){goTab('intel');};
+    if(!n){box.className='killboard none';box.innerHTML=skull(3,'dim')+'<div><b>NO CATCHES YET</b><span>The first one lands here.</span></div>';return;}
+    var last=cs[n-1],tally='';for(var i=0;i<Math.min(n,24);i++)tally+=skull(1.6);
+    var hunt=last.first_seen?span(last.t*1000-last.first_seen*1000):'—';
+    var quiet=!k.since.sightings;
+    var h='<div class="khead">'+skull(5)+'<div class="kcount"><b>'+n+'</b><span>CAUGHT</span><div class="ktally">'+(n>1?tally:'')+'</div></div></div>'+
+      '<div class="kstats"><div><b>'+ago(last.t*1000)+'</b><i>SINCE LAST CATCH</i></div><div><b>'+hunt+'</b><i>FIRST SEEN → CAUGHT</i></div><div><b>'+last.sightings_before+'</b><i>SIGHTINGS IT TOOK</i></div>'+
+      '<div class="'+(quiet?'q':'w')+'"><b>'+(quiet?'0':k.since.sightings)+'</b><i>'+(quiet?'SEEN SINCE · ALL QUIET':'SEEN SINCE · ANOTHER ONE?')+'</i></div></div><div class="klist"></div>';
+    box.className='killboard';box.innerHTML=h;var list=box.querySelector('.klist');
+    cs.slice().reverse().forEach(function(c,i){var d=new Date(c.t*1000),row=document.createElement('div');row.className='kill';
+      row.innerHTML='<img loading="lazy" alt="" src="clips/thumbs/'+c.id+'.jpg" onerror="this.style.visibility=\'hidden\'"><div><b>#'+(n-i)+' · '+dayLabel(d)+' '+hm(d)+'</b> · '+camLabel(c.cam)+(c.trap_name?'<br><span class="kt">'+esc(c.trap_name.toUpperCase())+(c.trap?' ('+esc(c.trap)+')':'')+'</span>':'')+'<br><span class="kd">'+esc(c.desc)+'</span></div><span class="dur">▸ replay</span>';
+      row.onclick=function(){jump(c.cam,c.t*1000);};list.appendChild(row);});}
+
   /* ---------- intel: where the rodents go, and how each trap is doing ---------- */
   var IN=null,inRange='7',inCam=null;
-  function loadIntel(){fetch('clips/intel.json',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;}).then(function(d){IN=d;renderIntel();});}
-  setInterval(function(){if(!document.hidden&&curTab()==='intel')loadIntel();},60000);
+  function loadIntel(){fetch('clips/intel.json',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;}).then(function(d){IN=d;renderKills();if(curTab()==='intel')renderIntel();});}
+  setInterval(function(){if(!document.hidden)loadIntel();},60000);setTimeout(loadIntel,3500);
   function lhour(t){return new Date(t).getHours();}
   function renderIntel(){
     if(!inCam||!CAMS.some(function(c){return c.id===inCam;})){inCam=CAMS[CAMS.length-1].id;
@@ -716,7 +759,7 @@
     var vis=(IN&&IN.visits||[]).filter(function(v){return v.t0*1000>=since;});
     var rod=vis.filter(function(v){return v.kind!=='trap';});
     var ph=st&&st.peak_hour!=null?p(st.peak_hour)+':00':'--';
-    $('inkpis').innerHTML='<div><b>'+(st?st.visits:0)+'</b><i>VISITS</i></div><div><b class="r">'+(st?st.caught:0)+'</b><i>CAUGHT</i></div><div><b class="a">'+ph+'</b><i>PEAK HOUR</i></div><div><b>'+(st?st.max_at_once:0)+'</b><i>MOST AT ONCE</i></div>';
+    $('inkpis').innerHTML='<div><b>'+(st?st.visits:0)+'</b><i>VISITS</i></div><div><b class="r">'+(st?st.caught:0)+'</b><i>☠ CAUGHT</i></div><div><b class="a">'+ph+'</b><i>PEAK HOUR</i></div><div><b>'+(st?st.max_at_once:0)+'</b><i>MOST AT ONCE</i></div>';
     /* map */
     $('inmapsub').textContent='every confirmed rodent visit · '+camLabel(inCam);
     $('inimg').src='clips/thumbs/latest-'+inCam+'.jpg?'+Math.floor(n/60000);
