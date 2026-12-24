@@ -1,0 +1,560 @@
+#!/usr/bin/env python3
+"""rattrap: the camera back end for the RATTRAP web UI.
+
+For every camera in cams.json it
+  * follows the camera by MAC address across DHCP changes and keeps go2rtc
+    (live API + go2rtc.yaml) pointed at it
+  * records the main stream to 5-minute MP4 segments  /rec/<id>-YYYYmmdd-HHMMSS.mp4 (UTC)
+  * watches the low-res sub stream for motion and logs events to /rec/events.json
+    with a thumbnail in /rec/thumbs/
+and it prunes anything older than RETAIN_DAYS and answers GET :8098/_status.
+
+Host networking (needs the host ARP table and go2rtc on 127.0.0.1). Stdlib + ffmpeg.
+"""
+import asyncio
+import json
+import os
+import re
+import sys
+import signal
+import time
+import urllib.parse
+import urllib.request
+
+APP = os.environ.get("APP_DIR", "/app")
+CFG = os.path.join(APP, "cams.json")
+STATE = os.path.join(APP, "state.json")
+REC = os.environ.get("REC_DIR", "/rec")
+THUMBS = os.path.join(REC, "thumbs")
+EVENTS = os.path.join(REC, "events.json")
+YAML = os.environ.get("GO2RTC_YAML", "/config/go2rtc.yaml")
+GO2RTC = os.environ.get("GO2RTC_API", "http://127.0.0.1:1984")
+RTSP_LOCAL = os.environ.get("GO2RTC_RTSP", "rtsp://127.0.0.1:8554")
+SUBNET = os.environ.get("CAM_SUBNET", "192.168.1")
+PORT = int(os.environ.get("STATUS_PORT", "8098"))
+CHECK = 15            # seconds between reachability checks
+SWEEP_EVERY = 120     # at most one subnet sweep per this many seconds
+RETAIN_DAYS = 7
+SEGMENT = 300         # recording segment length, seconds
+POSTER_EVERY = 30     # seconds between refreshes of each camera's latest still
+
+# motion detection (per-camera overrides: "motion": {...} in cams.json)
+MW, MH, MFPS = 320, 180, 3
+MOTION = {
+    "px": 18,         # a pixel counts as changed if its brightness moved this much (0-255)
+    "min": 45,        # ...and this many changed pixels make a "hit" (of 57,600)
+    "max": 0.40,      # more than this fraction changed = lighting/IR switch, ignored
+    "hits": 2,        # consecutive hits needed to open an event
+    "quiet": 8,       # seconds without a hit that close an event
+    "maxlen": 120,    # split events longer than this many seconds
+    # regions ignored, as [x0, y0, x1, y1] fractions of the frame. Default hides
+    # the camera's burned-in clock (top left), which changes every second.
+    "mask": [[0, 0, 0.5, 0.09]],
+}
+
+
+def log(msg):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+class Cam:
+    def __init__(self, c, st):
+        self.id = c["id"]
+        self.label = c.get("label", self.id.upper())
+        self.mac = c["mac"].lower()
+        self.src = c["src"]                 # rtsp://user:pass@{ip}:554/stream1
+        self.sub = c.get("sub")             # low-res stream for motion; optional
+        self.mcfg = {**MOTION, **c.get("motion", {})}
+        self.ip = st.get("ip") or c.get("ip")
+        self.online = False
+        self.since = st.get("since") or time.time()
+        self.was_online = st.get("online")
+        self.rtt = None
+        self.motion = False                 # an event is open right now
+        self.announced = False
+        self.alerts = c.get("alerts", True)   # per-camera on/off
+        self.last_alert = 0.0
+
+
+cams = []
+# "alerts" block of cams.json: {"pushover": {"token", "user"}, "cooldown": 300,
+#  "min_seconds": 3, "hours": [22, 7] or null, "utc_offset": -8, "url": "https://..."}
+ALERTS = {}
+procs = set()       # running ffmpeg children, so shutdown can let them finish their files
+events = []          # [{id, cam, t0, t1, peak}] ; t1 None while ongoing
+last_sweep = -1e9
+
+
+# ---------------------------------------------------------------- persistence
+def load():
+    global cams, events, ALERTS
+    cfg = json.load(open(CFG))
+    ALERTS = cfg.get("alerts") or {}
+    try:
+        st = json.load(open(STATE))
+    except (OSError, ValueError):
+        st = {}
+    cams = [Cam(c, st.get(c["id"], {})) for c in cfg["cameras"]]
+    try:
+        events = [e for e in json.load(open(EVENTS)) if e.get("t1")]
+    except (OSError, ValueError):
+        events = []
+
+
+def save_state():
+    try:
+        with open(STATE, "w") as f:
+            json.dump({c.id: {"ip": c.ip, "online": c.online, "since": c.since} for c in cams}, f)
+    except OSError as e:
+        log(f"state save failed: {e}")
+
+
+def save_events():
+    try:
+        tmp = EVENTS + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(events, f, separators=(",", ":"))
+        os.replace(tmp, EVENTS)
+    except OSError as e:
+        log(f"events save failed: {e}")
+
+
+# ------------------------------------------------------------ finding cameras
+def arp_table():
+    table = {}
+    with open("/proc/net/arp") as f:
+        next(f)
+        for line in f:
+            p = line.split()
+            if len(p) >= 4 and p[2] != "0x0":
+                table[p[3].lower()] = p[0]
+    return table
+
+
+async def tcp_ms(ip, port=554, timeout=1.5):
+    """Connect time in ms, or 0 if unreachable."""
+    try:
+        t = time.monotonic()
+        _, w = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout)
+        w.close()
+        return (time.monotonic() - t) * 1000 or 0.01
+    except (OSError, asyncio.TimeoutError):
+        return 0
+
+
+async def locate(cam):
+    """(ip, rtt_ms) for the camera's MAC, or (None, None)."""
+    global last_sweep
+    if cam.ip:
+        ms = await tcp_ms(cam.ip)
+        if ms and arp_table().get(cam.mac) == cam.ip:
+            return cam.ip, ms
+    if time.monotonic() - last_sweep >= SWEEP_EVERY:
+        last_sweep = time.monotonic()
+        # a connect attempt to every address makes the kernel ARP for it
+        await asyncio.gather(*(tcp_ms(f"{SUBNET}.{i}", 554, 1.0) for i in range(1, 255)))
+    ip = arp_table().get(cam.mac)
+    if ip:
+        ms = await tcp_ms(ip)
+        if ms:
+            return ip, ms
+    return None, None
+
+
+# -------------------------------------------------------------------- go2rtc
+def streams():
+    """name -> source URL for every camera whose address is known."""
+    out = {}
+    for c in cams:
+        if c.ip:
+            out[c.id] = c.src.format(ip=c.ip)
+            if c.sub:
+                out[c.id + "_sub"] = c.sub.format(ip=c.ip)
+    return out
+
+
+def nocred(u):
+    return re.sub(r"//[^@/]*@", "//", u or "")
+
+
+def sync_go2rtc():
+    want = streams()
+    text = "streams:\n" + "".join(f"  {n}:\n    - {u}\n" for n, u in want.items())
+    try:
+        if open(YAML).read() != text:
+            raise OSError
+    except OSError:
+        try:
+            with open(YAML, "w") as f:
+                f.write(text)
+            log("go2rtc.yaml rewritten")
+        except OSError as e:
+            log(f"go2rtc.yaml write failed: {e}")
+    try:
+        with urllib.request.urlopen(f"{GO2RTC}/api/streams", timeout=4) as r:
+            have = json.load(r)
+    except Exception as e:
+        log(f"go2rtc API unreachable: {e}")
+        return
+    for name, url in want.items():
+        prods = (have.get(name) or {}).get("producers") or []
+        # go2rtc masks credentials in its API, so compare without them
+        if not prods or nocred(prods[0].get("url")) != nocred(url):
+            q = urllib.parse.urlencode({"name": name, "src": url})
+            try:
+                urllib.request.urlopen(
+                    urllib.request.Request(f"{GO2RTC}/api/streams?{q}", method="PUT"), timeout=4
+                ).close()
+                log(f"go2rtc stream '{name}' -> {nocred(url)}")
+            except Exception as e:
+                log(f"go2rtc retarget of '{name}' failed: {e}")
+
+
+async def watch(cam):
+    while True:
+        try:
+            ip, ms = await locate(cam)
+            if ip:
+                moved = ip != cam.ip
+                if moved:
+                    log(f"{cam.id}: camera moved {cam.ip} -> {ip}")
+                elif not cam.online:
+                    log(f"{cam.id}: online at {ip}")
+                if not cam.online and cam.was_online is not True:
+                    cam.since = time.time()
+                changed = moved or not cam.online
+                cam.ip, cam.online, cam.rtt, cam.was_online = ip, True, ms, None
+                sync_go2rtc()
+                if changed:
+                    save_state()
+            else:
+                if cam.online or not cam.announced:
+                    log(f"{cam.id}: offline (MAC {cam.mac} not on LAN; last {cam.ip})")
+                if cam.online or cam.was_online is True:
+                    cam.since = time.time()
+                was = cam.online
+                cam.online, cam.rtt, cam.was_online = False, None, None
+                if was or not cam.announced:
+                    save_state()
+            cam.announced = True
+        except Exception as e:
+            log(f"{cam.id}: watch error {e!r}")
+        await asyncio.sleep(CHECK)
+
+
+# ----------------------------------------------------------------- recording
+async def record(cam):
+    args = ["ffmpeg", "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp",
+            "-i", f"{RTSP_LOCAL}/{cam.id}",
+            "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "32k",
+            "-af", "aresample=async=1",
+            "-f", "segment", "-segment_time", str(SEGMENT), "-segment_atclocktime", "1",
+            "-reset_timestamps", "1", "-strftime", "1", "-movflags", "+faststart",
+            f"{REC}/{cam.id}-%Y%m%d-%H%M%S.mp4"]
+    while True:
+        if not cam.online:
+            await asyncio.sleep(5)
+            continue
+        t = time.monotonic()
+        p = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        procs.add(p)
+        err = (await p.stderr.read())[-300:].decode("utf8", "replace").strip()
+        await p.wait()
+        procs.discard(p)
+        if time.monotonic() - t > 60 or cam.online:
+            log(f"{cam.id}: recorder exited ({p.returncode}) {err.splitlines()[-1] if err else ''}")
+        await asyncio.sleep(8)
+
+
+def recording(cam):
+    try:
+        newest = max(e.stat().st_mtime for e in os.scandir(REC)
+                     if e.name.startswith(cam.id + "-") and e.name.endswith(".mp4"))
+        return time.time() - newest < 45
+    except (OSError, ValueError):
+        return False
+
+
+# -------------------------------------------------------------------- motion
+def fetch_thumb(cam, name, quiet=False):
+    """Save a JPEG of the camera's current view as thumbs/<name>.jpg."""
+    try:
+        os.makedirs(THUMBS, exist_ok=True)
+        src = cam.id + ("_sub" if cam.sub else "")
+        with urllib.request.urlopen(f"{GO2RTC}/api/frame.jpeg?src={src}", timeout=12) as r:
+            data = r.read()
+        if data[:2] == b"\xff\xd8":
+            tmp = os.path.join(THUMBS, name + ".tmp")
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, os.path.join(THUMBS, name + ".jpg"))
+    except Exception as e:
+        if not quiet:
+            log(f"{cam.id}: thumbnail failed: {e}")
+
+
+def alert_hours_ok(now):
+    h = ALERTS.get("hours")
+    if not h:
+        return True
+    hour = time.gmtime(now + ALERTS.get("utc_offset", 0) * 3600).tm_hour
+    a, b = h
+    return a <= hour < b if a <= b else hour >= a or hour < b
+
+
+def send_alert(cam, ev, test=False):
+    """Push one motion alert through Pushover, with the event's still attached if it exists."""
+    po = ALERTS.get("pushover") or {}
+    if not (po.get("token") and po.get("user")):
+        return False
+    t0 = ev["t0"]
+    base = (ALERTS.get("url") or "").rstrip("/")
+    fields = {"token": po["token"], "user": po["user"],
+              "title": "RATTRAP" + (" test" if test else ""),
+              "message": ("Test alert from " if test else "Motion on ") + cam.label,
+              "timestamp": str(int(t0)), "priority": str(ALERTS.get("priority", 0))}
+    if base:
+        fields["url"] = f"{base}/#cam={cam.id}&t={int(t0 * 1000)}"
+        fields["url_title"] = "Replay in RATTRAP"
+    bnd = "rattrap" + os.urandom(8).hex()
+    body = b"".join(f'--{bnd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+                    for k, v in fields.items())
+    for name in (ev["id"], "latest-" + cam.id):
+        try:
+            img = open(os.path.join(THUMBS, name + ".jpg"), "rb").read()
+        except OSError:
+            continue
+        body += (f'--{bnd}\r\nContent-Disposition: form-data; name="attachment"; filename="motion.jpg"\r\n'
+                 f'Content-Type: image/jpeg\r\n\r\n').encode() + img + b"\r\n"
+        break
+    body += f"--{bnd}--\r\n".encode()
+    req = urllib.request.Request("https://api.pushover.net/1/messages.json", data=body,
+                                 headers={"Content-Type": f"multipart/form-data; boundary={bnd}"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            ok = json.load(r).get("status") == 1
+    except Exception as e:
+        detail = e.read().decode("utf8", "replace")[:200] if hasattr(e, "read") else e
+        log(f"{cam.id}: alert failed: {detail}")
+        return False
+    log(f"{cam.id}: alert sent" if ok else f"{cam.id}: alert rejected")
+    return ok
+
+
+async def poster(cam):
+    """Keep thumbs/latest-<id>.jpg fresh; the web UI shows it while the live feed connects."""
+    loop = asyncio.get_running_loop()
+    while True:
+        if cam.online:
+            await loop.run_in_executor(None, fetch_thumb, cam, "latest-" + cam.id, True)
+        await asyncio.sleep(POSTER_EVERY)
+
+
+async def motion(cam):
+    m = cam.mcfg
+    n = MW * MH
+    px = m["px"]
+    src = f"{RTSP_LOCAL}/{cam.id}_sub" if cam.sub else f"{RTSP_LOCAL}/{cam.id}"
+    args = ["ffmpeg", "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", src,
+            "-an", "-vf", f"fps={MFPS},scale={MW}:{MH}:flags=area,format=gray",
+            "-f", "rawvideo", "-"]
+    loop = asyncio.get_running_loop()
+    blank = []  # (start, end) byte ranges zeroed in every frame
+    for x0, y0, x1, y1 in m["mask"]:
+        for row in range(int(y0 * MH), min(MH, int(y1 * MH + 0.999))):
+            blank.append((row * MW + int(x0 * MW), row * MW + min(MW, int(x1 * MW + 0.999))))
+    while True:
+        if not cam.online:
+            await asyncio.sleep(5)
+            continue
+        p = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        prev, streak, ev, last_hit, alerted = None, 0, None, 0.0, False
+        try:
+            while True:
+                cur = await asyncio.wait_for(p.stdout.readexactly(n), 30)
+                if blank:
+                    cur = bytearray(cur)
+                    for a, b in blank:
+                        cur[a:b] = bytes(b - a)
+                now = time.time()
+                if prev is not None:
+                    changed = sum(1 for a, b in zip(cur, prev) if a - b > px or b - a > px)
+                    hit = m["min"] <= changed <= m["max"] * n
+                    streak = streak + 1 if hit else 0
+                    if hit:
+                        last_hit = now
+                    if ev is None and streak >= m["hits"]:
+                        t0 = now - (m["hits"] - 1) / MFPS
+                        ev = {"id": f"{cam.id}-{int(t0 * 1000)}", "cam": cam.id,
+                              "t0": round(t0, 1), "t1": None, "peak": 0}
+                        events.append(ev)
+                        cam.motion = True
+                        alerted = False
+                        save_events()
+                        loop.run_in_executor(None, fetch_thumb, cam, ev["id"])
+                    if ev is not None:
+                        # alert once motion has lasted min_seconds, at most one per cooldown
+                        if (not alerted and now - ev["t0"] >= ALERTS.get("min_seconds", 3)
+                                and cam.alerts and alert_hours_ok(now)
+                                and now - cam.last_alert >= ALERTS.get("cooldown", 300)):
+                            alerted, cam.last_alert = True, now
+                            loop.run_in_executor(None, send_alert, cam, ev)
+                        if hit:
+                            ev["peak"] = max(ev["peak"], round(changed / n * 100, 2))
+                        if now - last_hit > m["quiet"] or now - ev["t0"] > m["maxlen"]:
+                            ev["t1"] = round(min(last_hit + 1, now), 1)
+                            streak = 0
+                            ev, cam.motion = None, False
+                            save_events()
+                prev = cur
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError, OSError):
+            pass
+        finally:
+            if ev is not None:
+                ev["t1"] = round(max(last_hit, ev["t0"]) + 1, 1)
+                save_events()
+            cam.motion = False
+            try:
+                p.kill()
+            except ProcessLookupError:
+                pass
+            await p.wait()
+        await asyncio.sleep(8)
+
+
+# --------------------------------------------------------------------- prune
+async def prune():
+    global events
+    while True:
+        cut = time.time() - RETAIN_DAYS * 86400
+        for d, ext in ((REC, ".mp4"), (THUMBS, ".jpg")):
+            try:
+                for e in os.scandir(d):
+                    if e.name.endswith(ext) and e.stat().st_mtime < cut:
+                        os.unlink(e.path)
+            except OSError:
+                pass
+        keep = [e for e in events if (e["t1"] or e["t0"]) >= cut]
+        if len(keep) != len(events):
+            events[:] = keep
+            save_events()
+        await asyncio.sleep(3600)
+
+
+# -------------------------------------------------------------------- status
+VISITS = os.path.join(APP, "visitors.json")
+visitors = {}        # browser id -> [first seen, last seen]; ids are random, made by the page
+visits_dirty = False
+
+
+def load_visitors():
+    global visitors
+    try:
+        visitors = {k: v for k, v in json.load(open(VISITS)).items()}
+    except (OSError, ValueError):
+        visitors = {}
+
+
+def touch_visitor(vid):
+    global visits_dirty
+    now = time.time()
+    v = visitors.get(vid)
+    if v is None:
+        if len(visitors) >= 100000:
+            return
+        visitors[vid] = [now, now]
+    else:
+        v[1] = now
+    visits_dirty = True
+
+
+async def save_visitors():
+    global visits_dirty
+    while True:
+        await asyncio.sleep(60)
+        if visits_dirty:
+            visits_dirty = False
+            try:
+                tmp = VISITS + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump(visitors, f, separators=(",", ":"))
+                os.replace(tmp, VISITS)
+            except OSError as e:
+                log(f"visitors save failed: {e}")
+
+
+def audience():
+    now = time.time()
+    last = [v[1] for v in visitors.values()]
+    return {"watching": sum(1 for t in last if now - t < 20),
+            "day": sum(1 for t in last if now - t < 86400),
+            "week": sum(1 for t in last if now - t < 7 * 86400),
+            "total": len(last)}
+
+
+def status():
+    return {"now": time.time(), "audience": audience(), "cams": [
+        {"id": c.id, "label": c.label, "online": c.online, "since": c.since,
+         "rtt_ms": c.rtt and round(c.rtt, 1), "rec": recording(c), "motion": c.motion}
+        for c in cams]}
+
+
+async def http(r, w):
+    try:
+        head = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 5)
+        target = head.split(b" ", 2)[1:2]
+        path, _, query = (target[0].decode("latin1") if target else "").partition("?")
+        ok = path == "/_status"
+        # the page sends ?v=<its random id> while it is on screen
+        m = re.fullmatch(r"v=([a-f0-9]{16})", query)
+        if ok and m:
+            touch_visitor(m.group(1))
+        body = json.dumps(status()).encode() if ok else b"{}"
+        w.write(b"HTTP/1.1 %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n"
+                b"Connection: close\r\nContent-Length: %d\r\n\r\n"
+                % (b"200 OK" if ok else b"404 Not Found", len(body)) + body)
+        await w.drain()
+    except Exception:
+        pass
+    finally:
+        w.close()
+
+
+async def shutdown():
+    # SIGTERM lets ffmpeg write the MP4 index; a killed segment is unplayable
+    for p in list(procs):
+        try:
+            p.terminate()
+        except ProcessLookupError:
+            pass
+    for _ in range(40):
+        if all(p.returncode is not None for p in procs):
+            break
+        await asyncio.sleep(0.1)
+    os._exit(0)
+
+
+async def main():
+    load()
+    load_visitors()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, lambda: asyncio.ensure_future(shutdown()))
+    log("cameras: " + ", ".join(f"{c.id} ({c.mac}, last {c.ip})" for c in cams))
+    server = await asyncio.start_server(http, "0.0.0.0", PORT)
+    tasks = [server.serve_forever(), prune(), save_visitors()]
+    for c in cams:
+        tasks += [watch(c), record(c), motion(c), poster(c)]
+    async with server:
+        await asyncio.gather(*tasks)
+
+
+if "--test-alert" in sys.argv:
+    load()
+    for c in cams:
+        send_alert(c, {"id": "latest-" + c.id, "t0": time.time()}, test=True)
+        break
+else:
+    asyncio.run(main())

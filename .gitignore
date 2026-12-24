@@ -1,0 +1,13 @@
+# everything that holds secrets or footage stays out of git
+config/
+recordings/
+cams.json
+go2rtc.yaml
+state.json
+visitors.json
+events.json
+.env
+*.env
+*.mp4
+__pycache__/
+docker-compose.override.yml

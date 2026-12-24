@@ -1,0 +1,29 @@
+{
+  "cameras": [
+    {
+      "id": "cam1",
+      "label": "CAM 01",
+      "mac": "aa:bb:cc:dd:ee:01",
+      "ip": "192.168.1.50",
+      "src": "rtsp://USER:PASSWORD@{ip}:554/stream1",
+      "sub": "rtsp://USER:PASSWORD@{ip}:554/stream2"
+    },
+    {
+      "id": "cam2",
+      "label": "CAM 02",
+      "mac": "aa:bb:cc:dd:ee:02",
+      "src": "rtsp://USER:PASSWORD@{ip}:554/stream1",
+      "sub": "rtsp://USER:PASSWORD@{ip}:554/stream2",
+      "alerts": false,
+      "motion": {"min": 80}
+    }
+  ],
+  "alerts": {
+    "pushover": {"token": "YOUR_PUSHOVER_APP_TOKEN", "user": "YOUR_PUSHOVER_USER_KEY"},
+    "cooldown": 300,
+    "min_seconds": 3,
+    "hours": null,
+    "utc_offset": -8,
+    "url": "https://cams.example.com"
+  }
+}

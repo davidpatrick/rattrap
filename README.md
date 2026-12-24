@@ -1,0 +1,155 @@
+# RATTRAP
+
+<img src="assets/rattrap-144.png" width="72" align="right" alt="">
+
+A self-hosted, retro-terminal camera console for catching whatever is moving
+around your house at night. Point it at one or more RTSP cameras and you get a
+single web page with live low-latency video, 24/7 recording with a scrubbable
+timeline, motion detection, and push alerts — all running on your own box, no
+cloud.
+
+Built for a pair of TP-Link Tapo cameras and a rat problem; works with any
+camera that offers an RTSP stream.
+
+## What it does
+
+- **Live view** of every camera side by side over WebRTC (via
+  [go2rtc](https://github.com/AlexxIT/go2rtc)), with pinch/scroll zoom,
+  snapshots, fullscreen and one-tap audio.
+- **24/7 recording** to 5-minute MP4 segments, pruned after 7 days.
+- **Playback timeline** per day with 24h / 6h / 1h / 10m zoom: green where
+  footage exists, amber where motion was detected, red where you marked a
+  sighting. Drag to scrub, jump event to event, 1-8x speed.
+- **Motion detection** on each camera's low-res stream (plain frame
+  differencing — a few percent of one CPU core per camera), with a thumbnail per
+  event.
+- **Push alerts** through [Pushover](https://pushover.net), with the snapshot
+  attached and a link that opens that moment in playback. Cooldown, minimum
+  duration, active hours and per-camera on/off.
+- **Follows cameras by MAC address**, so a camera that reconnects on a new DHCP
+  address is picked up automatically.
+- **Honest status lights**: online/offline, recording, motion, link latency and
+  uptime come from the server, not from the page.
+- **Visitor counter**: who is watching now, plus distinct visitors over 24h /
+  7 days / all time (random browser ids only, no IP addresses stored).
+
+## How it fits together
+
+```
+cameras (RTSP) ──► go2rtc ──► WebRTC ──► browser
+                     │
+                     └──► rattrap service ──► recordings/*.mp4, events.json, thumbs/
+                              │   (ffmpeg record + motion, MAC tracking, alerts, /_status)
+browser ──► nginx ──► static UI, /clips/ (recordings), /status, /api/ws (go2rtc player socket only)
+```
+
+| Path | What |
+|---|---|
+| `service/rattrap.py` | The whole back end: one stdlib-only Python file plus ffmpeg |
+| `web/index.html` | The whole UI: one HTML file, no build step |
+| `web/video-rtc.js`, `web/video-stream.js` | go2rtc's player components |
+| `nginx/` | nginx config for the UI container |
+| `docker-compose.yml` | Runs go2rtc, the service and nginx |
+
+## Quick start
+
+Needs Docker on a Linux host on the same LAN as the cameras.
+
+```bash
+git clone https://github.com/davidpatrick/rattrap && cd rattrap
+mkdir -p config/rattrap config/go2rtc recordings
+cp service/cams.example.json config/rattrap/cams.json
+chmod 600 config/rattrap/cams.json
+$EDITOR config/rattrap/cams.json      # your cameras; see below
+docker compose up -d --build
+```
+
+Open `http://<host>:8099`.
+
+### cams.json
+
+One entry per camera. `{ip}` in the URLs is filled in by the service as it
+tracks the camera.
+
+| Field | Meaning |
+|---|---|
+| `id` | Short name used in file names and stream names (`cam1`) |
+| `label` | What the UI shows (`CAM 01`) |
+| `mac` | The camera's MAC address; this is how it is found on the network |
+| `ip` | Optional starting hint; the service finds it by MAC anyway |
+| `src` | Main RTSP stream, recorded and shown live |
+| `sub` | Low-res RTSP stream used for motion detection and thumbnails (optional, but much cheaper than decoding the main stream) |
+| `alerts` | `false` silences push alerts for this camera |
+| `motion` | Per-camera overrides of the `MOTION` settings at the top of `rattrap.py` (sensitivity, masks, event length) |
+
+Percent-encode special characters in passwords (`!` is `%21`).
+
+For Tapo cameras: create a *Camera Account* in the Tapo app (Advanced Settings),
+then use `rtsp://USER:PASS@{ip}:554/stream1` (main) and `/stream2` (sub).
+
+### Alerts
+
+The optional `alerts` block sends a Pushover notification once motion has lasted
+`min_seconds`, at most once per camera per `cooldown` seconds.
+`hours: [22, 7]` limits alerts to 10pm-7am (`utc_offset` is your offset from
+UTC); `null` means always. `url` is your site's public address, used for the
+"replay" link. Test with:
+
+```bash
+docker compose exec rattrap python /opt/rattrap/rattrap.py --test-alert
+```
+
+## Security — read before exposing this to the internet
+
+- **There is no login.** Anyone who can reach the page can watch and listen.
+  Keep it on your LAN or VPN, or put it behind a reverse proxy that adds
+  authentication.
+- nginx exposes **only** go2rtc's player websocket (`/api/ws`). Do not proxy the
+  rest of go2rtc's API: it can rewrite streams.
+- go2rtc itself listens on the host (ports 1984 and 8554) without auth. Do not
+  forward those ports.
+- `cams.json` and the generated `go2rtc.yaml` contain camera passwords and
+  alert tokens. They live under `config/`, which is git-ignored — keep it that
+  way.
+- "Mark sighting" bookmarks are stored in the visitor's own browser.
+
+## Notes and limits
+
+- Motion detection is frame differencing. It cannot tell a rat from a person or
+  a lamp switching on; the snapshot tells you what moved. Tune `px` / `min` /
+  `mask` per camera.
+- Recordings trail live by up to five minutes (a segment becomes playable when
+  it closes).
+- Clip file names are in UTC; the UI shows the viewer's local time.
+- `nginx/nginx.conf` runs workers as root because the NAS this was built on
+  hides bind mounts from other users; remove the `user root;` line if you do
+  not need that.
+- Battery cameras and cloud-only cameras (no RTSP) will not work.
+
+## Credits
+
+Live streaming is [go2rtc](https://github.com/AlexxIT/go2rtc) by AlexxIT;
+`web/video-rtc.js` and `web/video-stream.js` are its player components (MIT).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+## Local overrides
+
+Anything specific to your machine goes in a `docker-compose.override.yml` next
+to the compose file (git-ignored; Docker Compose merges it automatically) — for
+example attaching `web` to your reverse proxy's network:
+
+```yaml
+services:
+  web:
+    networks:
+      default:
+      proxy:
+        aliases: [rattrap-web]
+networks:
+  proxy:
+    external: true
+    name: my_proxy_network
+```
