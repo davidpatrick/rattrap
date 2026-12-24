@@ -357,6 +357,25 @@ async def unstick(cam, p):
         await asyncio.sleep(20)
 
 
+async def memguard():
+    """ffmpeg can hoard frames without limit when a camera's timestamps jump (one reader was
+    found holding 2.4 GB). Stop any child that grows past 400 MB; its loop starts a fresh one."""
+    while True:
+        await asyncio.sleep(30)
+        for p in list(procs):
+            try:
+                with open(f"/proc/{p.pid}/statm") as f:
+                    mb = int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") >> 20
+            except (OSError, ValueError, IndexError):
+                continue
+            if mb > 400 and p.returncode is None:
+                log(f"ffmpeg {p.pid} is holding {mb} MB; restarting it")
+                try:
+                    p.terminate()
+                except ProcessLookupError:
+                    pass
+
+
 def recording(cam):
     try:
         newest = max(e.stat().st_mtime for e in os.scandir(REC)
@@ -1041,7 +1060,8 @@ def on_bang(cam, level, loop):
 async def listen(cam):
     """Listen to the camera's microphone for a trap firing."""
     src = f"{RTSP_LOCAL}/{cam.id}_sub" if cam.sub else f"{RTSP_LOCAL}/{cam.id}"
-    args = ["ffmpeg", "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", src,
+    args = ["ffmpeg", "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp",
+            "-use_wallclock_as_timestamps", "1", "-i", src,
             "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"]
     loop = asyncio.get_running_loop()
     fails = 0
@@ -1090,7 +1110,8 @@ async def motion(cam):
     n = MW * MH
     px = m["px"]
     src = f"{RTSP_LOCAL}/{cam.id}_sub" if cam.sub else f"{RTSP_LOCAL}/{cam.id}"
-    args = ["ffmpeg", "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", src,
+    args = ["ffmpeg", "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp",
+            "-use_wallclock_as_timestamps", "1", "-i", src,
             "-an", "-vf", f"fps={MFPS},scale={MW}:{MH}:flags=area,format=gray",
             "-f", "rawvideo", "-"]
     loop = asyncio.get_running_loop()
@@ -1105,6 +1126,7 @@ async def motion(cam):
             continue
         p = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        procs.add(p)
         prev, streak, ev, last_hit, alerted = None, 0, None, 0.0, False
         try:
             while True:
@@ -1181,6 +1203,7 @@ async def motion(cam):
                 ev["t1"] = round(max(last_hit, ev["t0"]) + 1, 1)
                 save_events()
             cam.motion = False
+            procs.discard(p)
             try:
                 p.kill()
             except ProcessLookupError:
@@ -1310,7 +1333,7 @@ async def main():
     log("cameras: " + ", ".join(f"{c.id} ({c.mac}, last {c.ip})" for c in cams))
     server = await asyncio.start_server(http, "0.0.0.0", PORT)
     loop.run_in_executor(None, build_intel)
-    tasks = [server.serve_forever(), prune(), save_visitors(), reporter()]
+    tasks = [server.serve_forever(), prune(), save_visitors(), reporter(), memguard()]
     for c in cams:
         tasks += [watch(c), record(c), motion(c), poster(c), listen(c)]
     async with server:
