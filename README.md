@@ -310,7 +310,9 @@ tries lock it for a minute.
 - **Notifications** go to every service that is set up: Pushover, ntfy (free,
   no account, self-hostable; the topic name is the secret) and Telegram (a
   bot token and chat id). *Send test alert* tries each and says which took it.
-- **AI spend** today against the limit.
+- **Usage meters:** AI spend today against the daily limit and this month
+  against a monthly budget (with where the month is heading), recordings
+  against their size limit, footage age against the days kept, and the disk.
 
 Test runs (`RATTRAP_TEST=1`, or any `--test-*` command) are tallied in
 `vision-usage-tests.json` and never count against the daily limit.

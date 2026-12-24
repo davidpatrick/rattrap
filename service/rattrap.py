@@ -156,6 +156,8 @@ SETTINGS = [
       "default": "claude-opus-5-5"}, "Runs a few times a night at most."),
     ("vision.max_usd_per_day", "AI", "Daily AI limit", "num", {"min": 0.5, "max": 25, "step": 0.5, "unit": "$", "default": 1.0},
      "When reached, motion alerts go out without the rodent check until midnight."),
+    ("vision.month_budget", "AI", "Monthly AI budget", "num", {"min": 1, "max": 2000, "unit": "$", "nullable": True, "default": None},
+     "For the meter only: nothing stops when it is passed. The daily limit is what stops spending."),
     ("vision.boost_today", "AI", "Raise the limit for today only", "num", {"min": 0, "max": 50, "step": 0.5, "unit": "$", "nullable": True, "default": None},
      "Back to the daily limit at midnight."),
     ("vision.trap_watch", "AI", "Trap watch", "bool", {"default": True}, "Checks the traps whenever the still scene changes."),
@@ -351,7 +353,7 @@ def usage_roll():
     if usage["day"] != day:
         if usage["day"]:
             usage["history"][usage["day"]] = {"checks": usage["checks"], "usd": round(usage["usd"], 4)}
-            for k in sorted(usage["history"])[:-14]:
+            for k in sorted(usage["history"])[:-62]:
                 del usage["history"][k]
         usage.update(day=day, checks=0, usd=0.0, warned=False)
         usage["in"] = usage["out"] = 0
@@ -2419,9 +2421,18 @@ def admin_state():
             "spend": {"day": usage["day"], "usd": usage["usd"], "checks": usage["checks"],
                       "limit": max(VISION.get("max_usd_per_day", 1.0), (VISION.get("boost") or {}).get("usd", 0)
                                    if (VISION.get("boost") or {}).get("day") == usage["day"] else 0), "history": usage.get("history", {}),
-                      "tests_usd": tests.get("usd", 0), "tests_day": tests.get("day")},
+                      "tests_usd": tests.get("usd", 0), "tests_day": tests.get("day"),
+                      "daily_limit": VISION.get("max_usd_per_day", 1.0),
+                      "checks_limit": int(VISION.get("max_per_day", 200)),
+                      "month": usage["day"][:7], "month_day": int(usage["day"][8:]),
+                      "month_days": calendar.monthrange(int(usage["day"][:4]), int(usage["day"][5:7]))[1],
+                      "month_usd": round(usage["usd"] + sum(v["usd"] for k, v in usage.get("history", {}).items()
+                                                            if k[:7] == usage["day"][:7]), 2),
+                      "month_budget": VISION.get("month_budget")},
             "vision": bool(vision_client), "channels": channels_ready(), "jobs": len(track_jobs), "now": time.time(),
-            "settings": setting_list(), "storage": {k: v for k, v in storage_state().items() if k != "files"},
+            "settings": setting_list(), "storage": dict({k: v for k, v in storage_state().items() if k != "files"},
+                            retain_days=STORAGE.get("retain_days", RETAIN_DAYS), max_gb=STORAGE.get("max_gb"),
+                            alert_free_gb=STORAGE.get("alert_free_gb", 20), mission_mb=MISSION_CFG.get("max_mb", 150)),
             "missions": mission_list(), "mission": mission_now(), "notes": load_json(MISSION_NOTES, {}),
             "preview": os.path.exists(os.path.join(MISSIONS, "preview", "mission.json")),
             "pause": dict(PAUSE) if paused() else None}
