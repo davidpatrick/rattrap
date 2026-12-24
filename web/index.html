@@ -219,7 +219,8 @@
   #events{max-height:none;overflow:visible}
   .skull{fill:var(--red);filter:drop-shadow(0 0 4px rgba(255,77,71,.6));flex:none}.skull.dim{fill:var(--grn-dim);filter:none}.skull.in{vertical-align:-1px;margin-right:2px}
   .killchip{display:none;align-items:center;gap:5px;margin-left:auto;cursor:pointer;padding:2px 7px;border:1px solid var(--red);background:rgba(255,77,71,.08)}
-  .killchip b{font-family:var(--pix);font-weight:normal;font-size:20px;color:var(--red);line-height:1}.killchip.on{display:flex}.killchip.on+.sight{margin-left:8px}
+  .killchip b{font-family:var(--pix);font-weight:normal;font-size:20px;color:var(--red);line-height:1}.killchip.on{display:flex}.killchip.on+.killchip{margin-left:6px}.eyechip{border-color:var(--amber);background:rgba(255,207,90,.07)}.eyechip b{color:var(--amber)}.eyechip i{font-style:normal;font-size:9px;color:var(--mut);letter-spacing:1px}@media(max-width:420px){.eyechip i{display:none}.killchip{padding:2px 5px;gap:4px}}
+  .skull.eyes{fill:var(--amber);filter:drop-shadow(0 0 4px rgba(255,207,90,.5))}
   .killboard{margin:12px 0 4px;border:1px solid var(--red);background:linear-gradient(180deg,rgba(255,77,71,.10),rgba(255,77,71,.02));padding:14px 12px}
   .killboard.none{display:flex;align-items:center;gap:14px;border-color:var(--line);background:var(--panel);color:var(--mut);font-size:12px}
   .killboard.none b{display:block;font-family:var(--pix);font-weight:normal;font-size:22px;letter-spacing:2px;color:var(--mut)}
@@ -330,7 +331,7 @@
     <div class="tab sel" data-t="live">▸ LIVE</div>
     <div class="tab" data-t="playback">◂▸ PLAYBACK</div>
     <div class="tab" data-t="intel">▸ INTEL</div>
-    <div class="killchip" id="killChip" title="rodents caught"></div><div class="sight" id="sightCount" title="rodent sightings in the last 24 hours; one animal can be seen many times">SIGHTINGS 24H: 0</div>
+    <div class="killchip" id="killChip" title="rodents caught"></div><div class="killchip eyechip on" id="sightCount" title="rodent sightings in the last 24 hours; one animal can be seen many times"></div>
   </div>
 
   <div id="playback">
@@ -581,7 +582,7 @@
 
   /* ---------- sightings: motion events the vision check flagged as a rodent ---------- */
   function esc(x){return String(x).replace(/[&<>"']/g,function(c){return'&#'+c.charCodeAt(0)+';';});}
-  function renderSight(){var d=Date.now()-86400000;$('sightCount').textContent='SIGHTINGS 24H: '+(typeof EV==='undefined'||!EV?[]:EV).filter(function(e){return e.rat&&e.kind==='motion'&&e.t0>=d;}).length;}
+  function renderSight(){var d=Date.now()-86400000,n=(typeof EV==='undefined'||!EV?[]:EV).filter(function(e){return e.rat&&e.kind==='motion'&&e.t0>=d;}).length;var c=$('sightCount');if(!EYES)return;c.innerHTML=pix(EYES,1.4,'eyes')+'<b>'+n+'</b><i>24H</i>';c.onclick=function(){if(curTab()!=='playback')goTab('playback');evFilter='sight';buildEvBar();renderEvents();};}
 
   /* ---------- recordings index + motion events ---------- */
   var CL={},EV=[],dataAt=0;
@@ -724,8 +725,10 @@
 
   /* ---------- the kill board ---------- */
   var SKULL=["XX.............XX","XXX...XXXXX...XXX",".XXX.XXXXXXX.XXX.","....XXXXXXXXX....","....XX..X..XX....","....XX..X..XX....","....XXXX.XXXX....",".....XXXXXXX.....",".....X.X.X.X.....",".XXX..XXXXX..XXX.","XXX...........XXX","XX.............XX"];
-  function skull(px,cls){var r='';SKULL.forEach(function(row,y){for(var x=0;x<row.length;x++)if(row[x]==='X')r+='<rect x="'+x+'" y="'+y+'" width="1.04" height="1.04"/>';});
-    return '<svg class="skull '+(cls||'')+'" viewBox="0 0 17 12" width="'+px*17+'" height="'+px*12+'" shape-rendering="crispEdges" aria-label="skull and crossbones">'+r+'</svg>';}
+  var EYES=[".XXXXX...XXXXX.","XX...XX.XX...XX","X..XX.X.X..XX.X","X..XX.X.X..XX.X","XX...XX.XX...XX",".XXXXX...XXXXX."];
+  function pix(map,px,cls){var r='',w=map[0].length,h=map.length;map.forEach(function(row,y){for(var x=0;x<row.length;x++)if(row[x]==='X')r+='<rect x="'+x+'" y="'+y+'" width="1.04" height="1.04"/>';});
+    return '<svg class="skull '+(cls||'')+'" viewBox="0 0 '+w+' '+h+'" width="'+px*w+'" height="'+px*h+'" shape-rendering="crispEdges">'+r+'</svg>';}
+  function skull(px,cls){return pix(SKULL,px,cls);}
   function ago(ms){var m=Math.round((now()-ms)/60000);return m<60?m+' MIN':m<2880?Math.round(m/60)+' H':Math.round(m/1440)+' DAYS';}
   function span(ms){var m=Math.round(ms/60000);return m<90?m+' MIN':m<2880?(m/60).toFixed(m<600?1:0)+' H':Math.round(m/1440)+' DAYS';}
   function renderKills(){var k=IN&&IN.kills,box=$('killboard'),chip=$('killChip');if(!box)return;
