@@ -26,16 +26,17 @@
       "user": "YOUR_PUSHOVER_USER_KEY"
     },
     "cooldown": 300,
-    "min_seconds": 3,
     "hours": null,
     "utc_offset": -8,
-    "url": "https://cams.example.com"
+    "url": "https://cams.example.com",
+    "min_active": 1.0,
+    "on": "rodent"
   },
   "vision": {
     "api_key": "YOUR_ANTHROPIC_API_KEY",
     "model": "claude-sonnet-5-5",
-    "min_seconds": 3,
-    "every": 20,
-    "max_per_day": 200
+    "every": 30,
+    "max_per_day": 200,
+    "rat_priority": 1
   }
 }

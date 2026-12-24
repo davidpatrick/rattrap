@@ -87,10 +87,10 @@ class Cam:
 
 cams = []
 # "alerts" block of cams.json: {"pushover": {"token", "user"}, "cooldown": 300,
-#  "min_seconds": 3, "hours": [22, 7] or null, "utc_offset": -8, "url": "https://..."}
+#  "min_active": 1.0, "on": "rodent" | "all", "hours": [22, 7] or null, "utc_offset": -8, "url": "https://..."}
 ALERTS = {}
 # "vision" block of cams.json: {"api_key": "...", "model": "claude-sonnet-5-5", "effort": "low",
-#  "min_seconds": 3, "every": 20, "max_per_day": 200, "rat_cooldown": 60, "rat_priority": 0}
+#  "every": 30, "max_per_day": 200, "rat_cooldown": 60, "rat_priority": 1}
 VISION = {}
 vision_client = None
 vision_day = [None, 0]   # [UTC day, checks made that day]
@@ -372,17 +372,20 @@ VERDICT_SCHEMA = {
                                                "light_or_shadow", "nothing", "unclear"]},
         "rodent": {"type": "boolean"},
         "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+        "best_frame": {"type": "integer", "enum": [1, 2, 3]},
         "description": {"type": "string"},
     },
-    "required": ["subject", "rodent", "confidence", "description"],
+    "required": ["subject", "rodent", "confidence", "best_frame", "description"],
     "additionalProperties": False,
 }
 VISION_PROMPT = (
-    "These are consecutive frames, about two seconds apart, from a fixed security camera "
-    "that watches rodent traps. Motion was just detected. Decide whether a live rat or mouse "
+    "These are consecutive frames, taken over about three seconds starting the moment motion "
+    "was detected, from a fixed security camera that watches rodent traps. An animal may be "
+    "in only one of them, small, partly hidden or blurred by movement. Decide whether a live rat or mouse "
     "is actually visible in any frame. Traps, bait, bait cards, debris, stains and shadows "
     "are not rodents; an empty trap is `nothing`. Set `rodent` true only if you can point to "
-    "the animal itself. `subject` is whatever most likely caused the motion. `description`: "
+    "the animal itself. `subject` is whatever most likely caused the motion. `best_frame` is "
+    "the number of the frame that shows the subject most clearly (1 if none does). `description`: "
     "under 15 words, what is in view and where the animal is, if any.")
 
 
@@ -421,43 +424,64 @@ def classify(frames):
     return json.loads(next(b.text for b in r.content if b.type == "text"))
 
 
-def review(cam, ev, want_alert, loop):
-    """Runs in a worker thread: look at the event, record the verdict, send the right alert."""
-    verdict = None
+# verdicts that are not worth a push when alerts.on is "rodent" (the default with vision on)
+QUIET_SUBJECTS = ("nothing", "person", "light_or_shadow")
+
+
+def alert_due(cam, now):
+    return (cam.alerts and alert_hours_ok(now)
+            and now - cam.last_alert >= ALERTS.get("cooldown", 300))
+
+
+def review(cam, ev, loop):
+    """Runs in a worker thread: look at the event from its first moment, record the verdict,
+    and send whichever alert it calls for."""
+    verdict, frames = None, []
     try:
-        frames = [grab_frame(cam)]
-        time.sleep(2)
-        frames.append(grab_frame(cam))
+        for k in range(3):          # now, +1.5 s, +3 s
+            if k:
+                time.sleep(1.5)
+            try:
+                frames.append(grab_frame(cam))
+            except Exception:
+                if not frames and k == 2:
+                    raise
         vision_day[1] += 1
         verdict = classify(frames)
     except Exception as e:
         log(f"{cam.id}: vision check failed: {str(e)[:200]}")
+    now = time.time()
     if verdict is None:
-        if want_alert:
+        # no verdict: fall back to a plain motion alert
+        if ev.get("active", 0) >= ALERTS.get("min_active", 1.0) and alert_due(cam, now):
+            cam.last_alert = now
             send_alert(cam, ev)
         return
     rat = bool(verdict["rodent"]) and verdict["confidence"] != "low"
-    ev["ai"] = {"subject": verdict["subject"], "rodent": bool(verdict["rodent"]),
-                "conf": verdict["confidence"], "desc": verdict["description"][:160]}
-    if rat:
+    if not ev.get("rat"):           # a later look never downgrades a sighting
+        ev["ai"] = {"subject": verdict["subject"], "rodent": bool(verdict["rodent"]),
+                    "conf": verdict["confidence"], "desc": verdict["description"][:160]}
+    if rat and not ev.get("rat"):
         ev["rat"] = True
-        try:   # keep the frame the verdict was made on as the event's picture
+        try:   # the frame that shows it best becomes the event's picture
+            best = frames[min(len(frames), max(1, verdict.get("best_frame", 1))) - 1]
             tmp = os.path.join(THUMBS, ev["id"] + ".tmp")
             with open(tmp, "wb") as f:
-                f.write(frames[-1])
+                f.write(best)
             os.replace(tmp, os.path.join(THUMBS, ev["id"] + ".jpg"))
         except OSError:
             pass
     loop.call_soon_threadsafe(save_events)
     log(f"{cam.id}: vision: {verdict['subject']} ({verdict['confidence']}) {verdict['description'][:80]}")
-    now = time.time()
-    if rat and cam.alerts and alert_hours_ok(now) and (
-            want_alert or now - cam.last_rat_alert >= VISION.get("rat_cooldown", 60)):
-        cam.last_rat_alert = now
-        send_alert(cam, ev, title=f"RAT on {cam.label}", message=ev["ai"]["desc"],
-                   priority=VISION.get("rat_priority"))
-    elif want_alert:
-        send_alert(cam, ev, message=f"Motion on {cam.label}: {ev['ai']['desc']}")
+    if rat:
+        if cam.alerts and alert_hours_ok(now) and now - cam.last_rat_alert >= VISION.get("rat_cooldown", 60):
+            cam.last_rat_alert = cam.last_alert = now
+            send_alert(cam, ev, title=f"RAT on {cam.label}", message=verdict["description"][:160],
+                       priority=VISION.get("rat_priority", 1))
+    elif ((ALERTS.get("on", "rodent") == "all" or verdict["subject"] not in QUIET_SUBJECTS)
+          and alert_due(cam, now)):
+        cam.last_alert = now
+        send_alert(cam, ev, message=f"Motion on {cam.label}: {verdict['description'][:160]}")
 
 
 async def poster(cam):
@@ -488,7 +512,7 @@ async def motion(cam):
             continue
         p = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-        prev, streak, ev, last_hit, alerted, reviewed = None, 0, None, 0.0, False, False
+        prev, streak, ev, last_hit, alerted = None, 0, None, 0.0, False
         try:
             while True:
                 cur = await asyncio.wait_for(p.stdout.readexactly(n), 30)
@@ -506,27 +530,27 @@ async def motion(cam):
                     if ev is None and streak >= m["hits"]:
                         t0 = now - (m["hits"] - 1) / MFPS
                         ev = {"id": f"{cam.id}-{int(t0 * 1000)}", "cam": cam.id,
-                              "t0": round(t0, 1), "t1": None, "peak": 0}
+                              "t0": round(t0, 1), "t1": None, "peak": 0,
+                              "active": round((m["hits"] - 1) / MFPS, 1)}
                         events.append(ev)
                         cam.motion = True
-                        alerted = reviewed = False
+                        alerted = False
                         save_events()
                         loop.run_in_executor(None, fetch_thumb, cam, ev["id"])
                     if ev is not None:
-                        # alert once motion has lasted min_seconds, at most one per cooldown
-                        due = (not alerted and now - ev["t0"] >= ALERTS.get("min_seconds", 3)
-                               and cam.alerts and alert_hours_ok(now)
-                               and now - cam.last_alert >= ALERTS.get("cooldown", 300))
-                        # with the vision check on, it looks first and words the alert itself
-                        if (vision_client and not reviewed
-                                and now - ev["t0"] >= VISION.get("min_seconds", 3)
-                                and now - cam.last_review >= VISION.get("every", 20)
-                                and vision_budget_ok()):
-                            reviewed, cam.last_review = True, now
-                            if due:
-                                alerted, cam.last_alert = True, now
-                            loop.run_in_executor(None, review, cam, ev, due, loop)
-                        elif due:
+                        if hit:   # seconds of actual movement, not time since it began
+                            ev["active"] = round(ev["active"] + 1 / MFPS, 1)
+                        if vision_client:
+                            # look from the first moment, and again while it keeps moving
+                            if (not ev.get("rat") and now - last_hit < 1
+                                    and now - cam.last_review >= VISION.get("every", 30)
+                                    and vision_budget_ok()):
+                                cam.last_review = now
+                                alerted = True      # the check words and sends the alert itself
+                                loop.run_in_executor(None, review, cam, ev, loop)
+                        if (not alerted and ev["active"] >= ALERTS.get("min_active", 1.0)
+                                and alert_due(cam, now)):
+                            # no vision, or it was rate-limited for this event: plain motion alert
                             alerted, cam.last_alert = True, now
                             loop.run_in_executor(None, send_alert, cam, ev)
                         if hit:

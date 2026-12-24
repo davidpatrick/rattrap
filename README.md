@@ -18,8 +18,8 @@ camera that offers an RTSP stream.
   snapshots, fullscreen and one-tap audio.
 - **24/7 recording** to 5-minute MP4 segments, pruned after 7 days.
 - **Playback timeline** per day with 24h / 6h / 1h / 10m zoom: green where
-  footage exists, amber where motion was detected, red where you marked a
-  sighting. Drag to scrub, jump event to event, 1-8x speed.
+  footage exists, amber where motion was detected, red where a rodent was
+  seen. Drag to scrub, jump event to event, 1-8x speed.
 - **Motion detection** on each camera's low-res stream (plain frame
   differencing — a few percent of one CPU core per camera), with a thumbnail per
   event.
@@ -92,7 +92,10 @@ then use `rtsp://USER:PASS@{ip}:554/stream1` (main) and `/stream2` (sub).
 ### Alerts
 
 The optional `alerts` block sends a Pushover notification once motion has lasted
-`min_seconds`, at most once per camera per `cooldown` seconds.
+`min_active` seconds of actual movement, at most once per camera per `cooldown`
+seconds. With the rodent check on, the default (`"on": "rodent"`) is to push only
+for rodents and for things the check cannot identify, and to stay silent when it
+sees nothing or a person; `"on": "all"` pushes for every motion event.
 `hours: [22, 7]` limits alerts to 10pm-7am (`utc_offset` is your offset from
 UTC); `null` means always. `url` is your site's public address, used for the
 "replay" link. Test with:
@@ -111,11 +114,13 @@ one-line description of what moved.
 
 ```json
 "vision": {"api_key": "sk-ant-...", "model": "claude-sonnet-5-5",
-           "min_seconds": 3, "every": 20, "max_per_day": 200}
+           "every": 30, "max_per_day": 200}
 ```
 
-Each check sends two frames scaled to 1280 px (about 3,300 input tokens). It
-runs at most once per camera per `every` seconds and `max_per_day` times a day
+Each check sends three frames scaled to 1280 px — the instant motion starts,
+then 1.5 and 3 seconds later — about 4,900 input tokens. A check runs when an
+event starts and again while it keeps moving, at most once per camera per
+`every` seconds and `max_per_day` times a day
 in total, so the cost is bounded.
 
 #### Which model
@@ -126,21 +131,22 @@ the other on a floor with snap traps. No rodent was present in any frame
 (checked by eye). Frames were scaled to 1280 px (about 1,600 input tokens each;
 at full 2560x1440 they cost about 5,200).
 
-| Model | Empty cage trap | Floor with snap traps | Cost per check (2 frames) |
+| Model | Empty cage trap | Floor with snap traps | Cost per check (2 frames, as tested) |
 |---|---|---|---|
 | `claude-opus-5-5` | correct: "empty wire cage trap, no rodent visible" | correct | ~1.5 cents |
 | `claude-sonnet-5-5` | correct: "trap appears empty" | correct | ~0.7 cents |
 | `claude-haiku-5-5` | **wrong on two of three runs**: reported a rodent in the trap (the bait card); "unclear" on the third | correct | ~0.03 cents |
 
-Sonnet matched Opus at half the price and is the default. Haiku is fifty times
+Sonnet matched Opus at half the price and is the default. (A check now sends
+three frames, so expect roughly 1.5 times these per-check figures.) Haiku is fifty times
 cheaper but its false alarms on the baited trap would make a "RAT" alert
 meaningless. This is a small test — two scenes, a handful of runs, and no frame
 with a real rodent in it — so it shows which models stay quiet on an empty
 trap, not how reliably any of them spots a rat. Run `--test-vision` against
 your own cameras before trusting it. Set `"model"` to change it.
 
-`rat_cooldown` (60 s) spaces out rodent alerts; `rat_priority` sets their
-Pushover priority. Test with:
+`rat_cooldown` (60 s) spaces out rodent alerts; `rat_priority` (default 1, high)
+sets their Pushover priority. Test with:
 
 ```bash
 docker compose exec rattrap python /opt/rattrap/rattrap.py --test-vision
@@ -161,7 +167,6 @@ everything local.
 - `cams.json` and the generated `go2rtc.yaml` contain camera passwords and
   alert tokens. They live under `config/`, which is git-ignored — keep it that
   way.
-- "Mark sighting" bookmarks are stored in the visitor's own browser.
 
 ## Notes and limits
 
