@@ -244,6 +244,10 @@
   .trapsum.warn{border-left-color:var(--amber)}.trapsum.bad{border-left-color:var(--red)}
   .trapsum b{font-family:var(--pix);font-weight:normal;font-size:24px;margin-right:4px}.trapsum span{display:block;color:var(--mut);font-size:11px;margin-top:3px;letter-spacing:.5px}
   .intab td small{display:block}.intab td.mut{font-size:11.5px}
+  .strip{margin:-2px 0 10px}.strip .sh{font-size:10px;letter-spacing:2px;color:var(--mut);margin:0 0 4px}
+  .strip .sc{overflow-x:auto;-webkit-overflow-scrolling:touch;border:1px solid var(--line)}.strip .si{position:relative;width:2640px;line-height:0}.strip img{width:100%;display:block}
+  .strip .sl{position:absolute;inset:auto 0 0 0;display:grid;grid-template-columns:repeat(12,1fr);line-height:1}.strip .sl span{font-family:var(--pix);font-size:17px;color:var(--grn-br);background:rgba(0,0,0,.65);padding:2px 6px;justify-self:start}
+  .strip .sl span.z{color:#fff;background:var(--red)}
   .evrow.cur{outline:1px solid var(--grn);background:#10301d}.evrow.sndrow{border-left-color:#7fd4ff}.tl-snd{background:#7fd4ff!important;box-shadow:0 0 6px #7fd4ff}.tl-snd:after{border-top-color:#7fd4ff!important}
   .evday{font-size:11px;color:var(--mut);letter-spacing:2px;margin:12px 0 6px;border-bottom:1px solid var(--line);padding-bottom:4px}
   .evrow img{width:96px;height:54px}
@@ -454,7 +458,7 @@
   function stTick(){var u=$('upt'),c=camSt(selCam);
     if(!c){u.className='unk';u.textContent='LINK ?';return;}
     u.className=c.online?'on':'off';u.textContent=(c.online?'UP ':'DOWN ')+dur(now()/1000-c.since);}
-  function stApply(){$('pausebar').style.display=ST&&ST.paused?'block':'none';
+  function stApply(){$('pausebar').style.display=ST&&ST.paused?'block':'none';$('pausebar').textContent=ST&&ST.halted?'■ HALTED · NOT RECORDING':'❚❚ MONITORING PAUSED · STILL RECORDING';
     var ok=!!ST,on=0,rec=0,n=ok?ST.cams.length:0;
     if(ok)ST.cams.forEach(function(c){if(c.online)on++;if(c.rec)rec++;
       var T=TILES[c.id];if(!T)return;
@@ -751,7 +755,10 @@
     box.className='killboard';box.innerHTML=h;var list=box.querySelector('.klist');
     cs.slice().reverse().forEach(function(c,i){var d=new Date(c.t*1000),row=document.createElement('div');row.className='kill';
       row.innerHTML='<img loading="lazy" alt="" src="clips/thumbs/'+c.id+'.jpg" onerror="this.style.visibility=\'hidden\'"><div><b>#'+(n-i)+' · '+dayLabel(d)+' '+hm(d)+'</b> · '+camLabel(c.cam)+(c.trap_name?'<br><span class="kt">'+esc(c.trap_name.toUpperCase())+(c.trap?' ('+esc(c.trap)+')':'')+'</span>':'')+'<br><span class="kd">'+esc(c.desc)+'</span></div><span class="dur">▸ replay</span>';
-      row.onclick=function(){jump(c.cam,c.t*1000);};list.appendChild(row);});}
+      row.onclick=function(){jump(c.cam,c.t*1000);};list.appendChild(row);
+      var sp=document.createElement('div');sp.className='strip';var lb='';for(var o=-15;o<45;o+=5)lb+='<span'+(o===0?' class="z"':'')+'>'+(o===0?'SNAP':(o>0?'+':'')+o+'s')+'</span>';
+      sp.innerHTML='<div class="sh">PLAY BY PLAY · swipe →</div><div class="sc"><div class="si"><img loading="lazy" alt="" src="clips/strips/'+c.id+'.jpg"><div class="sl">'+lb+'</div></div></div>';
+      sp.querySelector('img').onerror=function(){sp.style.display='none';};sp.querySelector('img').onload=function(){sp.querySelector('.sc').scrollLeft=2*sp.querySelector('.si').offsetWidth/12;};list.appendChild(sp);});}
 
   /* ---------- intel: where the rodents go, and how each trap is doing ---------- */
   var IN=null,inRange='7',inCam=null;

@@ -334,7 +334,7 @@ async def record(cam):
             "-reset_timestamps", "1", "-strftime", "1", "-movflags", "+faststart",
             f"{REC}/{cam.id}-%Y%m%d-%H%M%S.mp4"]
     while True:
-        if not cam.online:
+        if not cam.online or halted():
             await asyncio.sleep(5)
             continue
         t = time.monotonic()
@@ -434,11 +434,26 @@ def paused():
     return bool(PAUSE.get("since"))
 
 
-def set_pause(minutes):
+def halted():
+    """Paused, and recording, motion and listening are stopped too."""
+    return paused() and bool(PAUSE.get("halt"))
+
+
+def set_pause(minutes, halt=False):
     now = time.time()
-    PAUSE.update(since=PAUSE.get("since") or round(now, 1), until=round(now + minutes * 60, 1) if minutes else 0)
+    PAUSE.update(since=PAUSE.get("since") or round(now, 1), until=round(now + minutes * 60, 1) if minutes else 0,
+                 halt=bool(halt))
     save_json(PAUSEFILE, PAUSE)
-    log("paused " + (f"for {int(minutes)} min" if minutes else "until resumed") + ": no checks or alerts; still recording")
+    if halt:
+        log("halted: recording, motion, listening, checks and alerts are all stopped")
+        for p in list(procs):       # SIGTERM lets each recorder close its file properly
+            try:
+                p.terminate()
+            except ProcessLookupError:
+                pass
+    else:
+        log("paused " + (f"for {int(minutes)} min" if minutes else "until resumed")
+            + ": no checks or alerts; still recording")
 
 
 def resume():
@@ -1114,6 +1129,49 @@ def retrack(cam, job, loop):
     build_intel()
 
 
+# A play-by-play of every catch and close call: 12 frames, 15 s before to 40 s after.
+STRIPS = os.path.join(REC, "strips")
+STRIP_OFFSETS = tuple(range(-15, 45, 5))
+strip_tries = {}
+
+
+def strip_wanted(e):
+    return e.get("kind") == "trap" and (e.get("caught") or (e.get("ai") or {}).get("subject") == "trap_sprung_empty")
+
+
+def filmstrip(ev):
+    """Worker thread: write strips/<id>.jpg for one event. True if written."""
+    segs = footage(ev["cam"])
+    frames = [frame_at(ev["cam"], ev["t0"] + o, segs) for o in STRIP_OFFSETS]
+    if sum(1 for f in frames if f) < len(frames):
+        return False
+    small = b"".join(jpeg_filter(f, "scale=480:270") for f in frames)
+    out = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "fatal", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "-",
+                          "-vf", f"tile={len(frames)}x1", "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", "-"],
+                         input=small, capture_output=True, timeout=60).stdout
+    if out[:2] != b"\xff\xd8":
+        return False
+    os.makedirs(STRIPS, exist_ok=True)
+    tmp = os.path.join(STRIPS, ev["id"] + ".tmp")
+    with open(tmp, "wb") as f:
+        f.write(out)
+    os.replace(tmp, os.path.join(STRIPS, ev["id"] + ".jpg"))
+    log(f"{ev['cam']}: play-by-play saved for {ev['id']}")
+    return True
+
+
+async def strips_due(loop):
+    for e in list(events):
+        if (strip_wanted(e) and strip_tries.get(e["id"], 0) < 3
+                and not os.path.exists(os.path.join(STRIPS, e["id"] + ".jpg"))
+                and footage_ready(e["cam"], e["t0"] + STRIP_OFFSETS[-1])):
+            strip_tries[e["id"]] = strip_tries.get(e["id"], 0) + 1
+            try:
+                await loop.run_in_executor(None, filmstrip, e)
+            except Exception as x:
+                log(f"play-by-play failed for {e['id']}: {str(x)[:120]}")
+
+
 def queue_track(cam, mode, t0, t1, t_ref=None, times=None):
     if not vision_client or not VISION.get("trap_tracking", True):
         return
@@ -1133,6 +1191,7 @@ async def tracker():
         now = time.time()
         if paused() and PAUSE.get("until") and now > PAUSE["until"]:
             resume()
+        await strips_due(loop)
         if os.path.exists(flag):          # manual: `--recalibrate`
             try:
                 os.unlink(flag)
@@ -1499,7 +1558,7 @@ async def listen(cam):
     loop = asyncio.get_running_loop()
     fails = 0
     while True:
-        if not cam.online or not vision_client or VISION.get("snap", True) is False:
+        if not cam.online or halted() or not vision_client or VISION.get("snap", True) is False:
             await asyncio.sleep(10)
             continue
         p = await asyncio.create_subprocess_exec(
@@ -1533,7 +1592,7 @@ async def poster(cam):
     """Keep thumbs/latest-<id>.jpg fresh; the web UI shows it while the live feed connects."""
     loop = asyncio.get_running_loop()
     while True:
-        if cam.online:
+        if cam.online and not halted():
             await loop.run_in_executor(None, fetch_thumb, cam, "latest-" + cam.id, True)
         await asyncio.sleep(POSTER_EVERY)
 
@@ -1554,7 +1613,7 @@ async def motion(cam):
             blank.append((row * MW + int(x0 * MW), row * MW + min(MW, int(x1 * MW + 0.999))))
     scene_ref, scene_at = None, 0.0   # trap watch: the scene when it was last still
     while True:
-        if not cam.online:
+        if not cam.online or halted():
             await asyncio.sleep(5)
             continue
         p = await asyncio.create_subprocess_exec(
@@ -1821,7 +1880,7 @@ async def admin(path, head, body, loop):
         m = req.get("minutes", 0)
         if not isinstance(m, (int, float)) or m < 0 or m > 60 * 24 * 60:
             return 400, {"error": "bad duration"}
-        set_pause(m)
+        set_pause(m, bool(req.get("halt")))
         return 200, admin_state()
     if path == "/_admin/resume":
         resume()
@@ -1870,9 +1929,9 @@ async def admin(path, head, body, loop):
 
 
 def status():
-    return {"now": time.time(), "audience": audience(), "paused": paused(), "cams": [
+    return {"now": time.time(), "audience": audience(), "paused": paused(), "halted": halted(), "cams": [
         {"id": c.id, "label": c.label, "online": c.online, "since": c.since,
-         "rtt_ms": c.rtt and round(c.rtt, 1), "rec": recording(c), "motion": c.motion}
+         "rtt_ms": c.rtt and round(c.rtt, 1), "rec": recording(c) and not halted(), "motion": c.motion and not halted()}
         for c in cams]}
 
 

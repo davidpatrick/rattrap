@@ -61,7 +61,7 @@
 </div>
 
 <div id="app" style="display:none">
-  <h2>MONITORING</h2><div class="sub">pause before working on the traps: no AI checks, no alerts, nothing spent · recording carries on · resuming recalibrates the traps by itself</div>
+  <h2>MONITORING</h2><div class="sub">pause before working on the traps: pause: no AI checks, no alerts, nothing spent, recording carries on · halt: recording stops too · resuming recalibrates the traps by itself</div>
   <div class="panel" id="mon"></div>
 
   <h2>CALIBRATION</h2><div class="sub">re-reads every trap's position and status from the cameras · do this after resetting or moving traps if it did not notice by itself</div>
@@ -100,10 +100,10 @@
   function render(){
     var P=S.pause,m=$('mon');
     if(P){var left=P.until?Math.max(0,Math.round((P.until-S.now)/60)):null;
-      m.style.borderColor='var(--amber)';m.innerHTML='<div class="big" style="color:var(--amber)">❚❚ PAUSED</div><div class="sub" style="margin:6px 0 10px">since '+ago(P.since)+' · '+(left==null?'until you resume':'resumes by itself in '+(left<90?left+' min':Math.round(left/60)+' h'))+'</div><div class="row"><button class="pri" data-p="resume">RESUME NOW</button><span class="msg grow" id="pmsg" style="margin:0"></span></div>';}
-    else{m.style.borderColor='';m.innerHTML='<div class="big">● ACTIVE</div><div class="sub" style="margin:6px 0 10px">watching, checking and alerting as normal</div><div class="row"><button data-p="30">PAUSE 30 MIN</button><button data-p="120">PAUSE 2 H</button><button data-p="0">PAUSE UNTIL I RESUME</button></div><div class="msg" id="pmsg"></div>';}
-    [].forEach.call(m.querySelectorAll('[data-p]'),function(b){b.onclick=function(){var v=b.dataset.p;b.disabled=true;
-      api(v==='resume'?'resume':'pause',v==='resume'?{}:{minutes:+v}).then(function(j){if(j._code===200){S=j;render();if(v==='resume')$('pmsg').textContent='recalibrating once the view has been quiet for two minutes';}else{b.disabled=false;$('pmsg').textContent=j.error||'failed';$('pmsg').className='msg bad';}});};});
+      m.style.borderColor='var(--amber)';m.innerHTML='<div class="big" style="color:var(--'+(P.halt?'red':'amber')+')">'+(P.halt?'■ HALTED':'❚❚ PAUSED')+'</div>'+(P.halt?'<div class="sub" style="margin-top:6px">nothing is recording</div>':'')+<div class="sub" style="margin:6px 0 10px">since '+ago(P.since)+' · '+(left==null?'until you resume':'resumes by itself in '+(left<90?left+' min':Math.round(left/60)+' h'))+'</div><div class="row"><button class="pri" data-p="resume">RESUME NOW</button><span class="msg grow" id="pmsg" style="margin:0"></span></div>';}
+    else{m.style.borderColor='';m.innerHTML='<div class="big">● ACTIVE</div><div class="sub" style="margin:6px 0 10px">watching, checking and alerting as normal</div><div class="row"><button data-p="30">PAUSE 30 MIN</button><button data-p="120">PAUSE 2 H</button><button data-p="0">PAUSE UNTIL I RESUME</button><button class="warn" data-p="halt">HALT EVERYTHING</button></div><div class="msg" id="pmsg"></div>';}
+    [].forEach.call(m.querySelectorAll('[data-p]'),function(b){b.onclick=function(){var v=b.dataset.p;if(v==='halt'&&!confirm('Halt everything? Recording stops too, until you resume.'))return;b.disabled=true;
+      api(v==='resume'?'resume':'pause',v==='resume'?{}:v==='halt'?{minutes:0,halt:true}:{minutes:+v}).then(function(j){if(j._code===200){S=j;render();if(v==='resume')$('pmsg').textContent='recalibrating once the view has been quiet for two minutes';}else{b.disabled=false;$('pmsg').textContent=j.error||'failed';$('pmsg').className='msg bad';}});};});
     $('recal').disabled=!!P;
     /* maps */
     var h='';S.cams.forEach(function(c){var b='';S.traps.forEach(function(t){var v=t.views&&t.views[c.id];if(!v)return;

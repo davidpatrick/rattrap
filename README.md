@@ -241,6 +241,13 @@ The INTEL tab shows "N of M traps armed", a status per trap on the scoreboard,
 and the status as the colour of each trap's outline on the map; the morning
 report carries the same line.
 
+### Play-by-play
+
+Every catch and every trap that fired empty gets a filmstrip: 12 recorded
+frames from 15 s before to 40 s after, saved in `recordings/strips/` (kept
+after the recordings themselves are pruned) and shown under the catch on the
+kill board.
+
 ### Admin panel
 
 `/admin/` is a password-protected page for the things a visitor should not be
@@ -252,6 +259,8 @@ tries lock it for a minute.
   and no spend, while recording and the motion log carry on. The site shows a
   "paused" bar and the morning report still arrives and says so. Resuming
   treats the pause as one service visit and recalibrates the traps from it.
+- **Halt** stops recording, motion detection and listening as well, until
+  resumed. The live view still works.
 - **Recalibrate now**, with both camera views and each trap's outline.
 - **Per trap:** name, type, status override, the bait on it (and when it was
   put on), notes, and a product link. *Look up* has the model read the shop
