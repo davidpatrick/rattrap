@@ -202,6 +202,8 @@ def setting_list():
     rows = [(i, g, l, t, o, h) for i, g, l, t, o, h in SETTINGS]
     for c in cams:
         rows += [(f"cam.{c.id}.{k}", g, l.format(c.label), t, o, h) for k, g, l, t, o, h in CAM_SETTINGS]
+    order = ["Alerts", "AI", "Storage", "Fine tuning"]
+    rows.sort(key=lambda r: order.index(r[1]))      # stable: camera rows join the end of their group
     for sid, group, label, typ, opt, hlp in rows:
         v = setting_get(sid)
         out.append(dict(opt, id=sid, group=group, label=label, type=typ, help=hlp,
