@@ -25,6 +25,10 @@ camera that offers an RTSP stream.
   event.
 - **Optional AI rodent check**: a vision model looks at each motion event and
   flags the ones with an actual rat or mouse in view.
+- **INTEL tab**: heatmap of rodent movement, a scoreboard per trap, and
+  trap-placement suggestions.
+- **Installable**: add it to a phone's home screen and it opens full-screen with
+  its own icon.
 - **Push alerts** through [Pushover](https://pushover.net), with the snapshot
   attached and a link that opens that moment in playback. Cooldown, minimum
   duration, active hours and per-camera on/off.
@@ -178,6 +182,41 @@ docker compose exec rattrap python /opt/rattrap/rattrap.py --test-vision
 
 Frames leave your network for this check; leave the block out to keep
 everything local.
+
+### INTEL: where they go and which traps work
+
+With the rodent check on, the service also studies the visits:
+
+- **Movement tracks.** For every motion event it records where in the frame the
+  movement is, three times a second (free, computed locally). Tracks of
+  confirmed rodent visits are kept in `recordings/sightings.json` beyond the
+  7-day recording window.
+- **Visit details.** The rodent check also reports how many animals, rat or
+  mouse, what it is doing (passing, sniffing, feeding, entering a trap,
+  avoiding) and the nearest trap.
+- **Trap map.** `config/rattrap/traps.json` says where each trap is in each
+  camera's view. Have the model propose it, then check and edit:
+
+  ```bash
+  docker compose exec rattrap python /opt/rattrap/rattrap.py --map-traps
+  # look at recordings/thumbs/trapmap-<cam>.jpg, then
+  mv config/rattrap/traps.proposed.json config/rattrap/traps.json
+  ```
+
+  Boxes are fractions of the frame (`[x0, y0, x1, y1]`); a trap seen by two
+  cameras is one entry with two `views`. See `service/traps.example.json`.
+  An optional `cm` (the trap's long side) sets the scale for distances;
+  otherwise a typical size for the trap `type` is assumed.
+- **The INTEL tab** shows a heatmap of time spent over the camera's view with
+  the traps outlined, where visits begin and end, visits by hour, a scoreboard
+  per trap (passes within half a trap length, closest approach, visits the
+  check saw interacting with it, catches) and the visits themselves to replay.
+- **Placement advice.** Each morning with visits in the past week, one extra
+  vision call reads the week's data and suggests up to three changes; they
+  appear in the morning report and on the tab.
+
+Tracks follow "where pixels changed", so two animals at once blur into one
+track, and distances are approximate, more so on a wide-angle overhead camera.
 
 ### Morning report
 

@@ -1,0 +1,8 @@
+{
+ "traps": [
+  {"id": "A", "name": "Wire cage trap", "type": "cage", "cm": 35,
+   "views": {"cam1": [0.41, 0.42, 0.86, 1.0], "cam2": [0.0, 0.55, 0.13, 0.84]}},
+  {"id": "B", "name": "Snap trap, lower left", "type": "snap",
+   "views": {"cam2": [0.18, 0.71, 0.28, 0.93]}}
+ ]
+}

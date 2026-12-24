@@ -9,7 +9,9 @@ For every camera in cams.json it
     with a thumbnail in /rec/thumbs/
   * notices when the still scene has changed (a trap sprung, bait gone) and has the
     vision model compare before and after
-  * sends a morning report
+  * keeps a movement track for every event, an archive of rodent visits, and the
+    statistics behind the web UI's INTEL tab (/rec/intel.json)
+  * sends a morning report, with trap-placement advice when there were visits
 and it prunes anything older than RETAIN_DAYS and answers GET :8098/_status.
 
 Optionally (a "vision" block in cams.json) each motion event is shown to a Claude
@@ -25,6 +27,7 @@ import json
 import os
 import re
 import sys
+import threading
 import signal
 import subprocess
 import time
@@ -37,6 +40,10 @@ STATE = os.path.join(APP, "state.json")
 REC = os.environ.get("REC_DIR", "/rec")
 THUMBS = os.path.join(REC, "thumbs")
 EVENTS = os.path.join(REC, "events.json")
+SIGHTINGS = os.path.join(REC, "sightings.json")   # rodent visits and trap changes, kept past RETAIN_DAYS
+INTEL = os.path.join(REC, "intel.json")           # what the INTEL tab shows
+ADVICE = os.path.join(REC, "advice.json")
+TRAPS = os.path.join(APP, "traps.json")           # where each trap is in each camera's view
 YAML = os.environ.get("GO2RTC_YAML", "/config/go2rtc.yaml")
 GO2RTC = os.environ.get("GO2RTC_API", "http://127.0.0.1:1984")
 RTSP_LOCAL = os.environ.get("GO2RTC_RTSP", "rtsp://127.0.0.1:8554")
@@ -404,6 +411,160 @@ def send_alert(cam, ev, test=False, title=None, message=None, priority=None):
     return ok
 
 
+# --------------------------------------------------------------------- intel
+FW, FH = 1280, 720      # the frame size the vision model sees; trap boxes are fractions of it
+TRAP_CM = {"snap": 14, "cage": 35, "tube": 30, "bait_station": 20, "glue": 25}
+arch_lock = threading.Lock()
+
+
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, obj):
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(obj, f, separators=(",", ":"))
+        os.replace(tmp, path)
+    except OSError as e:
+        log(f"save {os.path.basename(path)} failed: {e}")
+
+
+def traps():
+    return load_json(TRAPS, {"traps": []}).get("traps", [])
+
+
+def traps_for(cam_id):
+    return [t for t in traps() if cam_id in t.get("views", {})]
+
+
+def trap_text(cam_id):
+    """The traps in one camera's view, described for the vision model (pixel boxes on its frames)."""
+    out = []
+    for t in traps_for(cam_id):
+        x0, y0, x1, y1 = t["views"][cam_id]
+        out.append(f"{t['id']}: {t.get('name', 'trap')} at x {int(x0 * FW)}-{int(x1 * FW)}, "
+                   f"y {int(y0 * FH)}-{int(y1 * FH)}")
+    return ("Traps in this view (pixel boxes on these %dx%d frames): " % (FW, FH) + "; ".join(out) + ". ") if out else ""
+
+
+def centroid(cur, prev, px):
+    """Where in the frame the movement is: the centre of the changed pixels, as 0-1 fractions."""
+    sx = sy = k = 0
+    for i, (a, b) in enumerate(zip(cur, prev)):
+        if a - b > px or b - a > px:
+            sx += i % MW
+            sy += i // MW
+            k += 1
+    return (round(sx / k / MW, 3), round(sy / k / MH, 3)) if k else None
+
+
+def archive(ev):
+    """Keep a rodent visit or trap change in the long-term list, and refresh the INTEL numbers."""
+    with arch_lock:
+        arch = load_json(SIGHTINGS, [])
+        arch = [e for e in arch if e["id"] != ev["id"]] + [dict(ev)]
+        save_json(SIGHTINGS, arch[-5000:])
+    build_intel()
+
+
+def box_dist(pt, box):
+    """Distance from a track point to a trap box, in units where the frame is 16 x 9."""
+    x, y = pt[0] * 16, pt[1] * 9
+    dx = max(box[0] * 16 - x, 0, x - box[2] * 16)
+    dy = max(box[1] * 9 - y, 0, y - box[3] * 9)
+    return (dx * dx + dy * dy) ** 0.5
+
+
+def clusters(points, cell=0.18):
+    """Group nearby points: [{x, y, n}] biggest first."""
+    g = {}
+    for x, y in points:
+        g.setdefault((int(x / cell), int(y / cell)), []).append((x, y))
+    out = [{"x": round(sum(p[0] for p in v) / len(v), 3), "y": round(sum(p[1] for p in v) / len(v), 3), "n": len(v)}
+           for v in g.values()]
+    return sorted(out, key=lambda c: -c["n"])
+
+
+def intel_stats(arch, since):
+    evs = [e for e in arch if e["t0"] >= since]
+    visits = [e for e in evs if e.get("rat") and e.get("kind") != "trap"]
+    changes = [e for e in evs if e.get("kind") == "trap"]
+    hours = [0] * 24
+    for e in visits:
+        hours[local(e["t0"]).tm_hour] += 1
+    st = {"visits": len(visits), "caught": sum(1 for e in changes if e.get("caught")),
+          "hours": hours, "peak_hour": hours.index(max(hours)) if visits else None,
+          "max_at_once": max([e.get("ai", {}).get("n") or 1 for e in visits], default=0),
+          "traps": [], "entries": {}}
+    for t in traps():
+        passes = touched = 0
+        closest = None
+        long_side = None
+        for e in visits:
+            box = t["views"].get(e["cam"])
+            if not box:
+                continue
+            long_side = max((box[2] - box[0]) * 16, (box[3] - box[1]) * 9)
+            ai = e.get("ai", {})
+            hit = ai.get("trap") == t["id"] and ai.get("act") in ("sniffing", "feeding", "entering_trap", "in_trap")
+            d = min((box_dist(p[1:], box) for p in e.get("track", [])), default=None)
+            if d is not None and (closest is None or d / long_side < closest):
+                closest = d / long_side
+            if hit or (d is not None and d <= long_side / 2):   # within half a trap length
+                passes += 1
+            touched += 1 if hit else 0
+        caught = sum(1 for e in changes if e.get("caught") and e.get("ai", {}).get("trap") == t["id"])
+        bait = sum(1 for e in changes if e.get("ai", {}).get("subject") == "bait_changed" and e["ai"].get("trap") == t["id"])
+        sprung = sum(1 for e in changes if e.get("ai", {}).get("subject") == "trap_sprung_empty" and e["ai"].get("trap") == t["id"])
+        cm = t.get("cm") or TRAP_CM.get(t.get("type"))
+        if caught:
+            res, tone = f"{caught} CAUGHT", "ok"
+        elif bait:
+            res, tone = f"bait taken x{bait}", "warn"
+        elif sprung:
+            res, tone = f"sprung empty x{sprung}", "warn"
+        elif touched:
+            res, tone = "visited, no catch", "warn"
+        elif passes:
+            res, tone = "passed by", "bad"
+        elif visits and closest is not None:
+            res, tone = "off the route", "bad"
+        elif visits:
+            res, tone = "never visited", "bad"
+        else:
+            res, tone = "no data yet", "mut"
+        st["traps"].append({"id": t["id"], "name": t.get("name", "trap"), "cams": sorted(t["views"]),
+                            "passes": passes, "touched": touched,
+                            "closest_cm": None if closest is None or not cm else int(round(closest * cm / 5.0) * 5),
+                            "result": res, "tone": tone})
+    st["traps"].sort(key=lambda r: (-r["passes"], r["id"]))
+    for c in cams:
+        tr = [e["track"] for e in visits if e["cam"] == c.id and len(e.get("track", [])) >= 3]
+        st["entries"][c.id] = {"in": clusters([t[0][1:] for t in tr])[:2], "out": clusters([t[-1][1:] for t in tr])[:2]}
+    return st
+
+
+def build_intel():
+    now = time.time()
+    arch = load_json(SIGHTINGS, [])
+    out = {"generated": now, "utc_offset": ALERTS.get("utc_offset", 0),
+           "traps": traps(), "advice": load_json(ADVICE, None),
+           "stats": {"1": intel_stats(arch, now - 86400), "7": intel_stats(arch, now - 7 * 86400),
+                     "all": intel_stats(arch, 0)},
+           "visits": [{"id": e["id"], "cam": e["cam"], "t0": e["t0"], "t1": e.get("t1"),
+                       "kind": e.get("kind", "motion"), "caught": bool(e.get("caught")),
+                       "ai": e.get("ai"), "track": e.get("track", [])}
+                      for e in arch if e.get("rat") or e.get("kind") == "trap"][-600:]}
+    save_json(INTEL, out)
+    return out
+
+
 # ------------------------------------------------------------- vision check
 VERDICT_SCHEMA = {
     "type": "object",
@@ -413,9 +574,15 @@ VERDICT_SCHEMA = {
         "rodent": {"type": "boolean"},
         "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
         "best_frame": {"type": "integer", "enum": [1, 2, 3]},
+        "count": {"type": "integer", "enum": [0, 1, 2, 3, 4, 5]},
+        "animal": {"type": "string", "enum": ["rat", "mouse", "unknown", "none"]},
+        "behavior": {"type": "string", "enum": ["passing", "sniffing", "feeding", "entering_trap",
+                                                "in_trap", "avoiding", "none"]},
+        "near_trap": {"type": "string"},
         "description": {"type": "string"},
     },
-    "required": ["subject", "rodent", "confidence", "best_frame", "description"],
+    "required": ["subject", "rodent", "confidence", "best_frame", "count", "animal", "behavior",
+                 "near_trap", "description"],
     "additionalProperties": False,
 }
 VISION_PROMPT = (
@@ -425,7 +592,10 @@ VISION_PROMPT = (
     "is actually visible in any frame. Traps, bait, bait cards, debris, stains and shadows "
     "are not rodents; an empty trap is `nothing`. Set `rodent` true only if you can point to "
     "the animal itself. `subject` is whatever most likely caused the motion. `best_frame` is "
-    "the number of the frame that shows the subject most clearly (1 if none does). `description`: "
+    "the number of the frame that shows the subject most clearly (1 if none does). If a rodent is "
+    "visible: `count` is how many, `animal` rat or mouse by size, `behavior` what it is doing "
+    "relative to the traps, `near_trap` the letter of the trap it is closest to or `none`. "
+    "Otherwise use 0, `none`, `none`, `none`. `description`: "
     "under 15 words, what is in view and where the animal is, if any.")
 
 
@@ -488,9 +658,9 @@ def ask(frames, prompt, schema):
     return json.loads(next(b.text for b in r.content if b.type == "text"))
 
 
-def classify(frames):
+def classify(frames, cam=None):
     """Ask the vision model whether a rodent is in view."""
-    return ask(frames, VISION_PROMPT, VERDICT_SCHEMA)
+    return ask(frames, (trap_text(cam.id) if cam else "") + VISION_PROMPT, VERDICT_SCHEMA)
 
 
 # ---------------------------------------------------------------- trap watch
@@ -500,9 +670,10 @@ TRAP_SCHEMA = {
         "change": {"type": "string", "enum": ["caught_rodent", "trap_sprung_empty", "bait_changed",
                                               "trap_moved", "object_moved", "lighting_only", "no_change"]},
         "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+        "trap": {"type": "string"},
         "description": {"type": "string"},
     },
-    "required": ["change", "confidence", "description"],
+    "required": ["change", "confidence", "trap", "description"],
     "additionalProperties": False,
 }
 TRAP_PROMPT = (
@@ -513,7 +684,8 @@ TRAP_PROMPT = (
     "no animal. `bait_changed`: bait is gone or moved. `trap_moved`: a trap has shifted or tipped. "
     "`object_moved`: something else changed. `lighting_only`: only brightness, exposure, noise or "
     "the on-screen clock differ. `no_change`: the scenes match. Report a catch only if you can see "
-    "the animal. `description`: under 20 words, which trap and what changed.")
+    "the animal. `trap`: the letter of the trap involved, or `none`. `description`: under 20 "
+    "words, which trap and what changed.")
 TRAP_TITLES = {"caught_rodent": "CAUGHT on {}", "trap_sprung_empty": "Trap sprung on {}"}
 
 
@@ -529,7 +701,7 @@ def trap_review(cam, loop, changed):
     before = cam.ref_jpg
     try:
         after = grab_frame(cam)
-        v = ask([before, after], TRAP_PROMPT, TRAP_SCHEMA)
+        v = ask([before, after], trap_text(cam.id) + TRAP_PROMPT, TRAP_SCHEMA)
     except Exception as e:
         log(f"{cam.id}: trap check failed: {str(e)[:200]}")
         return
@@ -541,7 +713,8 @@ def trap_review(cam, loop, changed):
     caught = v["change"] == "caught_rodent" and v["confidence"] != "low"
     ev = {"id": f"{cam.id}-{int(now * 1000)}", "cam": cam.id, "t0": round(now, 1), "t1": round(now + 1, 1),
           "peak": 0, "kind": "trap",
-          "ai": {"subject": v["change"], "rodent": caught, "conf": v["confidence"], "desc": v["description"][:160]}}
+          "ai": {"subject": v["change"], "rodent": caught, "conf": v["confidence"], "desc": v["description"][:160],
+                 "trap": v["trap"] if v["trap"] in {t["id"] for t in traps_for(cam.id)} else None}}
     if caught:
         ev["rat"] = ev["caught"] = True
     try:
@@ -554,6 +727,7 @@ def trap_review(cam, loop, changed):
         pass
     events.append(ev)
     loop.call_soon_threadsafe(save_events)
+    archive(ev)
     title = TRAP_TITLES.get(v["change"]) if (caught or v["change"] == "trap_sprung_empty") else None
     if title and cam.alerts and alert_hours_ok(now):
         send_alert(cam, ev, title=title.format(cam.label), message=v["description"][:160],
@@ -596,6 +770,82 @@ def build_report(now=None):
     return title, "\n".join(lines)[:1000], cam, best or {"id": "latest-" + cam.id, "t0": now}
 
 
+ADVICE_SCHEMA = {
+    "type": "object",
+    "properties": {"suggestions": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"action": {"type": "string"}, "reason": {"type": "string"}},
+        "required": ["action", "reason"], "additionalProperties": False}}},
+    "required": ["suggestions"], "additionalProperties": False,
+}
+
+
+def advise():
+    """One call a day: read the week's rodent activity and suggest trap changes. None if nothing to say."""
+    now = time.time()
+    intel = build_intel()
+    week = intel["stats"]["7"]
+    if not vision_client or not week["visits"] or not vision_budget_quiet():
+        return None
+    with_traps = [c for c in cams if c.online and traps_for(c.id)] or [c for c in cams if c.online]
+    frames, notes = [], []
+    for c in with_traps[:3]:
+        try:
+            frames.append(grab_frame(c))
+            notes.append(f"Image {len(frames)} is {c.label} ({c.id}). {trap_text(c.id)}")
+        except Exception:
+            pass
+    if not frames:
+        return None
+    visits = [v for v in intel["visits"] if v["kind"] != "trap" and v["t0"] >= now - 7 * 86400][-60:]
+    lines = []
+    for v in visits:
+        ai, tr = v.get("ai") or {}, v.get("track") or []
+        path = (f" moved from ({int(tr[0][1] * FW)},{int(tr[0][2] * FH)}) to ({int(tr[-1][1] * FW)},{int(tr[-1][2] * FH)})"
+                if len(tr) >= 3 else "")
+        lines.append(f"{time.strftime('%a %H:%M', local(v['t0']))} {v['cam']}: {ai.get('n', 1)} {ai.get('animal', 'rodent')}, "
+                     f"{ai.get('act', '?')}, nearest trap {ai.get('trap') or 'none'};{path}. {ai.get('desc', '')}")
+    changes = [f"{time.strftime('%a %H:%M', local(v['t0']))} {v['cam']}: {(v.get('ai') or {}).get('desc', '')}"
+               for v in intel["visits"] if v["kind"] == "trap" and v["t0"] >= now - 7 * 86400]
+    prompt = (" ".join(notes) + "\n\nRodent visits in the last 7 nights (positions are pixels on the "
+              f"{FW}x{FH} frames):\n" + "\n".join(lines) + "\n\nTrap changes:\n" + ("\n".join(changes) or "none")
+              + "\n\nPer-trap totals: " + json.dumps(week["traps"]) + "\nEntry and exit points (fractions of the frame): "
+              + json.dumps(week["entries"]) + "\n\nYou are advising someone trying to trap these rodents. Give at most "
+              "three specific changes to trap placement, baiting or blocking entry, each grounded in the data "
+              "above, most valuable first. `action`: one imperative sentence naming traps by letter and places "
+              "by what is visible. `reason`: the evidence, under 20 words. If the data is too thin to justify a "
+              "change, return fewer or none.")
+    try:
+        got = ask(frames, prompt, ADVICE_SCHEMA)["suggestions"][:3]
+    except Exception as e:
+        log(f"advice failed: {str(e)[:200]}")
+        return None
+    adv = {"t": now, "items": got}
+    save_json(ADVICE, adv)
+    build_intel()
+    return adv
+
+
+def vision_budget_quiet():
+    usage_roll()
+    return (usage["checks"] < VISION.get("max_per_day", 200)
+            and usage["usd"] < VISION.get("max_usd_per_day", 1.0))
+
+
+def morning(send=True):
+    """Worker thread: fresh advice if there were visits, then the report."""
+    adv = advise()
+    title, msg, cam, ev = build_report()
+    if adv and adv["items"]:
+        tips = "Suggested: " + " ".join(f"{i + 1}) {a['action']}" for i, a in enumerate(adv["items"]))
+        msg = (msg + "\n" + tips)[:1000]
+    if send:
+        usage["since"] = {"checks": 0, "usd": 0.0}
+        save_usage()
+        send_alert(cam, ev, title=title, message=msg, priority=0)
+    return title, msg
+
+
 async def reporter():
     """One summary push a day at alerts.report_hour local time (default 7; null turns it off)."""
     loop = asyncio.get_running_loop()
@@ -607,10 +857,8 @@ async def reporter():
         if hour is None or lt.tm_hour != hour or usage["report_day"] == day:
             continue
         usage["report_day"] = day
-        title, msg, cam, ev = build_report()
-        usage["since"] = {"checks": 0, "usd": 0.0}
         save_usage()
-        loop.run_in_executor(None, lambda: send_alert(cam, ev, title=title, message=msg, priority=0))
+        loop.run_in_executor(None, morning)
 
 
 # verdicts that are not worth a push when alerts.on is "rodent" (the default with vision on)
@@ -635,7 +883,7 @@ def review(cam, ev, loop):
             except Exception:
                 if not frames and k == 2:
                     raise
-        verdict = classify(frames)
+        verdict = classify(frames, cam)
     except Exception as e:
         log(f"{cam.id}: vision check failed: {str(e)[:200]}")
     now = time.time()
@@ -649,6 +897,10 @@ def review(cam, ev, loop):
     if not ev.get("rat"):           # a later look never downgrades a sighting
         ev["ai"] = {"subject": verdict["subject"], "rodent": bool(verdict["rodent"]),
                     "conf": verdict["confidence"], "desc": verdict["description"][:160]}
+        if rat:
+            ids = {t["id"] for t in traps_for(cam.id)}
+            ev["ai"].update(n=verdict["count"] or 1, animal=verdict["animal"], act=verdict["behavior"],
+                            trap=verdict["near_trap"] if verdict["near_trap"] in ids else None)
     if rat and not ev.get("rat"):
         ev["rat"] = True
         try:   # the frame that shows it best becomes the event's picture
@@ -660,6 +912,8 @@ def review(cam, ev, loop):
         except OSError:
             pass
     loop.call_soon_threadsafe(save_events)
+    if ev.get("rat"):
+        archive(ev)
     log(f"{cam.id}: vision: {verdict['subject']} ({verdict['confidence']}) {verdict['description'][:80]}")
     if rat:
         if cam.alerts and alert_hours_ok(now) and now - cam.last_rat_alert >= VISION.get("rat_cooldown", 60):
@@ -720,7 +974,7 @@ async def motion(cam):
                         t0 = now - (m["hits"] - 1) / MFPS
                         ev = {"id": f"{cam.id}-{int(t0 * 1000)}", "cam": cam.id,
                               "t0": round(t0, 1), "t1": None, "peak": 0,
-                              "active": round((m["hits"] - 1) / MFPS, 1)}
+                              "active": round((m["hits"] - 1) / MFPS, 1), "track": []}
                         events.append(ev)
                         cam.motion = True
                         alerted = False
@@ -729,6 +983,9 @@ async def motion(cam):
                     if ev is not None:
                         if hit:   # seconds of actual movement, not time since it began
                             ev["active"] = round(ev["active"] + 1 / MFPS, 1)
+                            pos = centroid(cur, prev, px) if len(ev["track"]) < 400 else None
+                            if pos:
+                                ev["track"].append([round(now - ev["t0"], 1), pos[0], pos[1]])
                         if vision_client:
                             # look from the first moment, and again while it keeps moving
                             if (not ev.get("rat") and now - last_hit < 1
@@ -747,6 +1004,8 @@ async def motion(cam):
                         if now - last_hit > m["quiet"] or now - ev["t0"] > m["maxlen"]:
                             ev["t1"] = round(min(last_hit + 1, now), 1)
                             streak = 0
+                            if ev.get("rat"):     # the finished visit, with its whole track
+                                loop.run_in_executor(None, archive, ev)
                             ev, cam.motion = None, False
                             save_events()
                 # trap watch: once a minute while nothing moves, has the still scene changed?
@@ -900,6 +1159,7 @@ async def main():
         loop.add_signal_handler(sig, lambda: asyncio.ensure_future(shutdown()))
     log("cameras: " + ", ".join(f"{c.id} ({c.mac}, last {c.ip})" for c in cams))
     server = await asyncio.start_server(http, "0.0.0.0", PORT)
+    loop.run_in_executor(None, build_intel)
     tasks = [server.serve_forever(), prune(), save_visitors(), reporter()]
     for c in cams:
         tasks += [watch(c), record(c), motion(c), poster(c)]
@@ -912,19 +1172,50 @@ if "--test-alert" in sys.argv:
     for c in cams:
         send_alert(c, {"id": "latest-" + c.id, "t0": time.time()}, test=True)
         break
+elif "--map-traps" in sys.argv:
+    # propose where the traps are in each camera's view; writes traps.proposed.json and a preview image
+    load()
+    schema = {"type": "object", "properties": {"traps": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"name": {"type": "string"},
+                       "type": {"type": "string", "enum": ["snap", "cage", "tube", "bait_station", "glue", "other"]},
+                       "x0": {"type": "integer"}, "y0": {"type": "integer"},
+                       "x1": {"type": "integer"}, "y1": {"type": "integer"}},
+        "required": ["name", "type", "x0", "y0", "x1", "y1"], "additionalProperties": False}}},
+        "required": ["traps"], "additionalProperties": False}
+    found, letter = [], 65
+    for c in cams:
+        frame = grab_frame(c)
+        got = ask([frame], f"This {FW}x{FH} image is from a camera watching rodent traps. List every rodent trap or bait "
+                           "station you can see, with a tight bounding box in absolute pixel coordinates on this image "
+                           "(x0,y0 top-left, x1,y1 bottom-right) and a short name saying which one it is "
+                           "(e.g. 'Snap trap, lower left').", schema)["traps"]
+        boxes = []
+        for t in got:
+            box = [round(max(0, min(1, v)), 3) for v in (t["x0"] / FW, t["y0"] / FH, t["x1"] / FW, t["y1"] / FH)]
+            found.append({"id": chr(letter), "name": t["name"], "type": t["type"], "views": {c.id: box}})
+            boxes.append(f"drawbox=x={t['x0']}:y={t['y0']}:w={t['x1'] - t['x0']}:h={t['y1'] - t['y0']}:color=lime:t=4")
+            print(c.id, chr(letter), t["type"], t["name"], box)
+            letter += 1
+        if boxes:
+            out = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "mjpeg", "-i", "pipe:0", "-vf",
+                                  ",".join(boxes), "-q:v", "4", "-frames:v", "1", "-f", "mjpeg", "pipe:1"],
+                                 input=frame, capture_output=True).stdout
+            os.makedirs(THUMBS, exist_ok=True)
+            open(os.path.join(THUMBS, f"trapmap-{c.id}.jpg"), "wb").write(out)
+    save_json(os.path.join(APP, "traps.proposed.json"), {"traps": found})
+    print("wrote traps.proposed.json - check thumbs/trapmap-<cam>.jpg, merge traps seen by two cameras into one "
+          "entry with two views, then save as traps.json")
 elif "--test-report" in sys.argv:
     load()
     for c in cams:
         c.online = True
-    title, msg, cam, ev = build_report()
-    print(title + "\n" + msg)
-    if "--send" in sys.argv:
-        send_alert(cam, ev, title=title, message=msg, priority=0)
+    print("\n".join(morning(send="--send" in sys.argv)))
 elif "--test-vision" in sys.argv:
     load()
     for c in cams:
         try:
-            print(c.id, classify([grab_frame(c)]) if vision_client else "vision is not configured")
+            print(c.id, classify([grab_frame(c)], c) if vision_client else "vision is not configured")
         except Exception as e:
             print(c.id, "failed:", str(e)[:300])
 else:

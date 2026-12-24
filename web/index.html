@@ -4,6 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RATTRAP</title>
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="manifest" href="manifest.json">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="RATTRAP">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#030603">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=VT323&family=Share+Tech+Mono&display=swap" rel="stylesheet">
@@ -217,6 +225,43 @@
   .evrow .mt b{color:var(--grn-br);font-weight:normal}
   .evrow .now{color:var(--red)}
 .evrow .ai{color:var(--grn)}
+  #inbar{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0 10px}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+  .kpis div{background:var(--panel);border:1px solid var(--line);padding:8px 4px;text-align:center}
+  .kpis b{display:block;font-family:var(--pix);font-size:30px;font-weight:normal;color:var(--grn-br);line-height:1}.kpis b.r{color:var(--red)}.kpis b.a{color:var(--amber)}
+  .kpis i{display:block;font-style:normal;font-size:9px;color:var(--mut);letter-spacing:1px;margin-top:3px}
+  .inh{font-family:var(--pix);font-weight:normal;font-size:24px;letter-spacing:2px;color:var(--grn-br);margin:22px 0 2px}
+  .insub{color:var(--mut);font-size:11px;margin-bottom:8px}
+  .inmap{position:relative;border:1px solid var(--grn-dim);border-radius:10px;overflow:hidden;background:#000;aspect-ratio:16/9}
+  .inmap img{display:block;width:100%;height:100%;object-fit:cover;filter:brightness(.55) contrast(1.1)}
+  .inmap canvas,.inmap #inover,.inscan,.innone{position:absolute;inset:0;width:100%;height:100%}
+  .inmap canvas{filter:blur(3px)}
+  .inscan{background:repeating-linear-gradient(0deg,transparent 0 2px,rgba(0,0,0,.2) 2px 3px);pointer-events:none}
+  .innone{display:none;align-items:flex-end;justify-content:center;padding-bottom:10px;color:var(--mut);font-size:11px;letter-spacing:2px;pointer-events:none;text-shadow:0 0 4px #000}
+  .trapbox{position:absolute;border:1.5px solid var(--grn);box-sizing:border-box}.trapbox.hit{border-color:var(--red)}
+  .trapbox b{position:absolute;left:-1.5px;bottom:100%;background:var(--bg);color:var(--grn-br);font-family:var(--pix);font-weight:normal;font-size:17px;line-height:15px;padding:0 4px}.trapbox.hit b{color:var(--red)}
+  .inpt{position:absolute;width:9px;height:9px;margin:-4px 0 0 -4px;border-radius:50%;background:var(--amber);box-shadow:0 0 8px var(--amber)}
+  .inpt span{position:absolute;left:12px;top:-4px;white-space:nowrap;font-size:10px;color:var(--amber);text-shadow:0 0 3px #000,0 0 3px #000}
+  .inleg{display:flex;gap:12px;flex-wrap:wrap;font-size:10px;color:var(--mut);margin-top:7px;align-items:center}
+  .inleg .grad{width:80px;height:8px;background:linear-gradient(90deg,rgba(52,255,120,.2),#34ff78,#ffcf5a,#ff4d47);border:1px solid var(--line)}
+  .inhours{display:flex;align-items:flex-end;gap:2px;height:100px;border-bottom:1px solid var(--grn-dim);border-left:1px solid var(--line);padding:14px 2px 0}
+  .inhours div{flex:1;background:var(--grn-dim);position:relative;min-height:1px}.inhours div.hot{background:var(--amber)}.inhours div.pk{background:var(--red)}
+  .inhours div span{position:absolute;top:-13px;left:0;right:0;text-align:center;font-size:9px;color:var(--grn-br)}
+  .inhl{display:flex;gap:2px;padding:3px 2px 0;font-size:9px;color:var(--mut)}.inhl span{flex:1;text-align:center}
+  .intab{width:100%;border-collapse:collapse;font-size:11.5px}
+  .intab th{color:var(--mut);font-weight:normal;text-align:right;padding:5px 4px;border-bottom:1px solid var(--grn-dim);font-size:9.5px}
+  .intab th:first-child,.intab td:first-child{text-align:left}
+  .intab td{padding:7px 4px;border-bottom:1px solid var(--line);text-align:right}
+  .intab .id{display:inline-block;width:19px;height:19px;line-height:17px;text-align:center;border:1px solid var(--grn);color:var(--grn-br);margin-right:6px;font-family:var(--pix);font-size:17px}
+  .intab small{display:block;color:var(--mut);font-size:9.5px;margin-top:2px}
+  .ok{color:var(--grn-br)}.warn{color:var(--amber)}.bad{color:var(--red)}.mut{color:var(--mut);font-size:12px}
+  .inadv{background:var(--panel);border:1px solid var(--grn-dim);border-left:3px solid var(--amber);padding:10px 12px}
+  .inadv .when{color:var(--mut);font-size:10px;letter-spacing:1px;margin-bottom:6px}.inadv ol{margin:0;padding-left:18px}
+  .inadv li{margin:7px 0;line-height:1.45;color:var(--grn-br)}.inadv em{display:block;font-style:normal;color:var(--mut);font-size:11px}
+  .inreel{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .clip{border:1px solid var(--line);background:#000;position:relative;cursor:pointer}.clip img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}
+  .clip .pl{position:absolute;top:18%;left:0;right:0;text-align:center;font-size:22px;color:rgba(255,255,255,.8);text-shadow:0 0 6px #000}
+  .clip .cap{padding:4px 5px;font-size:10px;color:var(--mut);line-height:1.4}.clip .cap b{color:var(--red);font-weight:normal;font-family:var(--pix);font-size:16px}
   .pk{display:inline-block;width:46px;height:6px;border:1px solid var(--line);vertical-align:1px;margin-left:6px}
   .pk i{display:block;height:100%;background:var(--amber)}
 </style>
@@ -263,6 +308,7 @@
     <div class="tab sel" data-t="live">▸ LIVE</div>
     <div class="tab" data-t="playback">◂▸ PLAYBACK</div>
     <div class="tab" data-t="events">▸ EVENTS <span class="cnt" id="evcnt"></span></div>
+    <div class="tab" data-t="intel">▸ INTEL</div>
     <div class="sight" id="sightCount">RATS: 0</div>
   </div>
 
@@ -297,6 +343,20 @@
     </div>
   </div>
 
+  <div id="intel" style="display:none">
+    <div class="evbar" id="inbar"></div>
+    <div class="kpis" id="inkpis"></div>
+    <h3 class="inh">WHERE THEY GO</h3><div class="insub" id="inmapsub"></div>
+    <div class="inmap" id="inmap"><img id="inimg" alt=""><canvas id="inheat" width="320" height="180"></canvas><div id="inover"></div><div class="inscan"></div><div class="innone" id="innone"></div></div>
+    <div class="inleg"><span>TIME SPENT</span><span class="grad"></span><span>▢ TRAP</span><span style="color:var(--red)">▢ CAUGHT HERE</span><span style="color:var(--amber)">● IN / OUT</span></div>
+    <h3 class="inh">WHEN THEY COME</h3><div class="insub">visits by hour</div>
+    <div class="inhours" id="inhours"></div><div class="inhl" id="inhl"></div>
+    <h3 class="inh">TRAP SCOREBOARD</h3><div class="insub">how each trap is doing · distances are approximate</div>
+    <table class="intab" id="intab"></table>
+    <h3 class="inh">SUGGESTED CHANGES</h3><div class="inadv" id="inadv"></div>
+    <h3 class="inh">HIGHLIGHTS</h3><div class="insub">confirmed visits, newest first · tap to replay</div>
+    <div class="inreel" id="inreel"></div>
+  </div>
   <div id="evwrap" style="display:none">
     <div class="evbar" id="evbar"></div>
     <div id="events" style="display:block;margin-top:0"></div>
@@ -635,12 +695,83 @@
       box.appendChild(row);shown++;});
     if(rows.length>shown){var more=document.createElement('div');more.className='evempty';more.textContent='showing the newest '+shown+' of '+rows.length+' events';box.appendChild(more);}}
 
+  /* ---------- intel: where the rodents go, and how each trap is doing ---------- */
+  var IN=null,inRange='7',inCam=null;
+  function loadIntel(){fetch('clips/intel.json',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;}).then(function(d){IN=d;renderIntel();});}
+  setInterval(function(){if(!document.hidden&&curTab()==='intel')loadIntel();},60000);
+  function lhour(t){return new Date(t).getHours();}
+  function renderIntel(){
+    if(!inCam||!CAMS.some(function(c){return c.id===inCam;})){inCam=CAMS[CAMS.length-1].id;
+      if(IN&&IN.traps){var cnt={};IN.traps.forEach(function(t){for(var k in t.views)cnt[k]=(cnt[k]||0)+1;});CAMS.forEach(function(c){if((cnt[c.id]||0)>(cnt[inCam]||0))inCam=c.id;});}}
+    var bar=$('inbar');bar.innerHTML='';
+    [['1','1 NIGHT'],['7','7 NIGHTS'],['all','ALL']].forEach(function(f){var b=document.createElement('button');b.textContent=f[1];b.classList.toggle('sel',inRange===f[0]);b.onclick=function(){inRange=f[0];renderIntel();};bar.appendChild(b);});
+    var sp=document.createElement('span');sp.style.flex='1';bar.appendChild(sp);
+    if(CAMS.length>1)CAMS.forEach(function(c){var b=document.createElement('button');b.textContent=c.label;b.classList.toggle('sel',inCam===c.id);b.onclick=function(){inCam=c.id;renderIntel();};bar.appendChild(b);});
+    var st=IN&&IN.stats?IN.stats[inRange]:null,n=now(),since=inRange==='all'?0:n-(+inRange)*86400000;
+    var vis=(IN&&IN.visits||[]).filter(function(v){return v.t0*1000>=since;});
+    var rod=vis.filter(function(v){return v.kind!=='trap';});
+    var ph=st&&st.peak_hour!=null?p(st.peak_hour)+':00':'--';
+    $('inkpis').innerHTML='<div><b>'+(st?st.visits:0)+'</b><i>VISITS</i></div><div><b class="r">'+(st?st.caught:0)+'</b><i>CAUGHT</i></div><div><b class="a">'+ph+'</b><i>PEAK HOUR</i></div><div><b>'+(st?st.max_at_once:0)+'</b><i>MOST AT ONCE</i></div>';
+    /* map */
+    $('inmapsub').textContent='every confirmed rodent visit · '+camLabel(inCam);
+    $('inimg').src='clips/thumbs/latest-'+inCam+'.jpg?'+Math.floor(n/60000);
+    var cv=$('inheat'),g=cv.getContext('2d'),W=cv.width,H=cv.height;g.clearRect(0,0,W,H);
+    var tracks=rod.filter(function(v){return v.cam===inCam&&v.track&&v.track.length;}).map(function(v){return v.track;});
+    if(tracks.length){
+      /* time-spent density: every track point (3 a second) adds a soft blob; brightest spot = longest dwell */
+      var D=new Float32Array(W*H),R=9,mx=0;
+      tracks.forEach(function(tr){tr.forEach(function(q){var cx=Math.round(q[1]*W),cy=Math.round(q[2]*H);
+        for(var yy=Math.max(0,cy-R);yy<=Math.min(H-1,cy+R);yy++)for(var xx=Math.max(0,cx-R);xx<=Math.min(W-1,cx+R);xx++){
+          var dd=((xx-cx)*(xx-cx)+(yy-cy)*(yy-cy))/(R*R);if(dd<1)D[yy*W+xx]+=(1-dd)*(1-dd);}});});
+      for(var i=0;i<D.length;i++)if(D[i]>mx)mx=D[i];
+      var im=g.createImageData(W,H),d=im.data;
+      for(i=0;i<D.length;i++){var a=Math.sqrt(D[i]/mx),o=i*4;if(a<.06)continue;
+        var r,gg,b;if(a<.55){r=52;gg=255;b=120;}else if(a<.82){var k=(a-.55)/.27;r=52+k*203;gg=255-k*48;b=120-k*30;}else{var k2=(a-.82)/.18;r=255;gg=207-k2*130;b=90-k2*19;}
+        d[o]=r;d[o+1]=gg;d[o+2]=b;d[o+3]=Math.min(210,40+a*190);}
+      g.putImageData(im,0,0);}
+    var ov=$('inover'),h='';
+    var caughtAt={};vis.forEach(function(v){if(v.caught&&v.ai&&v.ai.trap)caughtAt[v.ai.trap]=1;});
+    (IN&&IN.traps||[]).forEach(function(t){var b=t.views[inCam];if(!b)return;
+      h+='<div class="trapbox'+(caughtAt[t.id]?' hit':'')+'" style="left:'+b[0]*100+'%;top:'+b[1]*100+'%;width:'+(b[2]-b[0])*100+'%;height:'+(b[3]-b[1])*100+'%"><b>'+esc(t.id)+'</b></div>';});
+    var en=st&&st.entries&&st.entries[inCam];
+    if(en){[['in','IN'],['out','OUT']].forEach(function(k){(en[k[0]]||[]).forEach(function(c){h+='<div class="inpt" style="left:'+c.x*100+'%;top:'+c.y*100+'%"><span>'+k[1]+' ×'+c.n+'</span></div>';});});}
+    ov.innerHTML=h;
+    var none=$('innone');none.style.display=tracks.length?'none':'flex';
+    none.textContent=!IN?'INTEL NOT AVAILABLE YET':(IN.traps&&IN.traps.length?'NO RODENT VISITS ON THIS CAMERA YET':'NO TRAPS MAPPED YET');
+    /* hours: evening to morning */
+    var order=[18,19,20,21,22,23,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17],hrs=st?st.hours:[],sh=IN?IN.utc_offset:0;
+    /* the service counts hours in its configured local time; show those as they are */
+    var top=Math.max.apply(null,[1].concat(hrs)),bars='',labs='';
+    order.forEach(function(hh,i){var v=hrs[hh]||0,cls=v&&v===top?'pk':v>=top*.5&&v?'hot':'';
+      bars+='<div class="'+cls+'" style="height:'+(v/top*100)+'%">'+(v?'<span>'+v+'</span>':'')+'</div>';labs+='<span>'+(i%2?'':p(hh))+'</span>';});
+    $('inhours').innerHTML=bars;$('inhl').innerHTML=labs;
+    /* scoreboard */
+    var rows='<tr><th>TRAP</th><th>PASSES<br>NEARBY</th><th>CLOSEST</th><th>VISITED</th><th>RESULT</th></tr>';
+    (st?st.traps:[]).forEach(function(t){rows+='<tr><td><span class="id">'+esc(t.id)+'</span>'+esc(t.name)+'<small>'+t.cams.map(camLabel).join(' · ')+'</small></td><td>'+t.passes+'</td><td>'+(t.closest_cm==null?'—':t.closest_cm===0?'on it':'~'+t.closest_cm+' cm')+'</td><td>'+t.touched+'</td><td class="'+t.tone+'">'+esc(t.result)+'</td></tr>';});
+    if(!st||!st.traps.length)rows+='<tr><td colspan="5" class="mut">no traps mapped yet</td></tr>';
+    $('intab').innerHTML=rows;
+    /* advice */
+    var ad=IN&&IN.advice,ah='';
+    if(ad&&ad.items&&ad.items.length){var dt=new Date(ad.t*1000);ah='<div class="when">FROM THE MORNING REPORT · '+dayLabel(dt)+' '+hm(dt)+'</div><ol>';
+      ad.items.forEach(function(a){ah+='<li>'+esc(a.action)+'<em>'+esc(a.reason)+'</em></li>';});ah+='</ol>';}
+    else ah='<div class="when">NOTHING YET</div><div class="mut">Suggestions appear in the morning after the first rodent visits.</div>';
+    $('inadv').innerHTML=ah;
+    /* highlights */
+    var reel=$('inreel');reel.innerHTML='';
+    rod.slice().sort(function(a,b){return b.t0-a.t0;}).slice(0,9).forEach(function(v){var d=new Date(v.t0*1000),len=v.t1?v.t1-v.t0:0,ai=v.ai||{};
+      var c=document.createElement('div');c.className='clip';
+      c.innerHTML='<img loading="lazy" alt="" src="clips/thumbs/'+v.id+'.jpg" onerror="this.style.visibility=\'hidden\'"><span class="pl">▶</span><div class="cap"><b>'+hm(d)+'</b> '+camLabel(v.cam)+(len?' · '+shortDur(len):'')+'<br>'+esc(ai.desc||'rodent')+'</div>';
+      c.onclick=function(){jump(v.cam,v.t0*1000);};reel.appendChild(c);});
+    if(!rod.length)reel.innerHTML='<div class="mut">No confirmed rodent visits in this period.</div>';
+  }
+
   /* ---------- tabs + modals ---------- */
   var tabs=document.querySelectorAll('.tab');
   tabs.forEach(function(tb){tb.onclick=function(){tabs.forEach(function(x){x.classList.remove('sel');});tb.classList.add('sel');var t=tb.dataset.t;
     $('live').style.display=t==='live'?'block':'none';
     $('playback').style.display=t==='playback'?'block':'none';
     $('evwrap').style.display=t==='events'?'block':'none';
+    $('intel').style.display=t==='intel'?'block':'none';if(t==='intel')loadIntel();
     if(t!=='playback')pbV.pause();
     if(t==='playback'){buildPbCams();renderTL();enterPlayback();}
     if(t==='events'){buildEvBar();renderEvents();refreshData();}};});
