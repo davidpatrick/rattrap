@@ -52,7 +52,7 @@
   .sg{font-family:var(--pix);font-size:21px;letter-spacing:3px;color:var(--amber);margin:18px 0 2px;border-bottom:1px solid var(--line);padding-bottom:3px}.sg:first-child{margin-top:0}
   .sg small{display:block;font-family:var(--mono);font-size:11px;letter-spacing:.5px;color:var(--mut)}
   .srow{display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px dashed var(--line)}.srow .sl{flex:1;min-width:0;font-size:13px;color:var(--grn-br)}.srow .sl small{display:block;color:var(--mut);font-size:11px;line-height:1.35;margin-top:2px}
-  .sv{display:flex;align-items:center;gap:6px;flex:none}.sv input[type=number]{width:76px;padding:7px 6px;text-align:right}.sv select{width:auto;padding:7px 6px;font-size:14px}.sv i{font-style:normal;font-size:11px;color:var(--mut)}
+  .sv{display:flex;align-items:center;gap:6px;flex:none}.sv input[type=number]{width:76px;padding:7px 6px;text-align:right}.sv select{width:auto;max-width:210px;padding:7px 6px;font-size:14px}.sv input.tx{width:200px;padding:7px 8px;font-size:14px}.sv i{font-style:normal;font-size:11px;color:var(--mut)}
   .tog{margin:0;position:relative;width:42px;height:24px;flex:none;cursor:pointer}.tog input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
   .tog span{position:absolute;inset:0;border:1px solid var(--grn-dim);background:#020402}.tog span:after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;background:var(--mut)}
   .tog input:checked+span{border-color:var(--grn)}.tog input:checked+span:after{left:21px;background:var(--grn)}
@@ -84,7 +84,7 @@
   <div class="panel"><div class="row"><span class="big" id="usd">—</span><span class="grow" style="color:var(--mut);font-size:12px" id="usd2"></span></div>
     <div class="bar" id="ubar"><i style="width:0"></i></div><div class="msg" id="umsg" style="margin:0"></div></div>
 
-  <h2>SETTINGS</h2><div class="sub">changes apply straight away · keys, passwords and camera addresses are not here on purpose: they stay in the config file on the server</div>
+  <h2>SETTINGS</h2><div class="sub">changes apply straight away · keys can be replaced here but are never shown again · camera addresses and the admin password stay in the config file on the server</div>
   <div class="panel"><div id="sets"></div>
     <div class="row" style="margin-top:14px"><button class="pri" id="ssave">SAVE SETTINGS</button><span class="msg grow" id="smsg" style="margin:0"></span></div></div>
 
@@ -179,14 +179,18 @@
     /* settings */
     if(!SDIRTY){var st=S.storage||{},gh='',grp='';
       (S.settings||[]).forEach(function(r){var v=r.value,sc=r.scale||1;
-        if(r.group!==grp){grp=r.group;gh+='<div class="sg">'+esc(grp.toUpperCase())+(grp==='Storage'?'<small>recordings '+st.rec_gb+' GB · missions '+st.missions_gb+' GB · '+st.free_gb+' GB free of '+st.disk_gb+' GB'+(st.oldest?' · oldest footage '+ago(st.oldest):'')+'</small>':'')+'</div>';}
+        if(r.group!==grp){if(grp==='Notifications')gh+='<div class="row" style="padding:10px 0"><button type="button" id="talert">SEND TEST ALERT</button><span class="msg grow" id="tmsg" style="margin:0">'+((S.channels||[]).length?'set up: '+S.channels.join(', '):'nothing set up yet')+'</span></div>';grp=r.group;gh+='<div class="sg">'+esc(grp.toUpperCase())+(grp==='Storage'?'<small>recordings '+st.rec_gb+' GB · missions '+st.missions_gb+' GB · '+st.free_gb+' GB free of '+st.disk_gb+' GB'+(st.oldest?' · oldest footage '+ago(st.oldest):'')+'</small>':'')+'</div>';}
         gh+='<div class="srow"><div class="sl">'+esc(r.label)+(r.help?'<small>'+esc(r.help)+'</small>':'')+'</div><div class="sv" data-sid="'+esc(r.id)+'" data-t="'+r.type+'">';
         if(r.type==='bool')gh+='<label class="tog"><input type="checkbox"'+(v?' checked':'')+'><span></span></label>';
+        else if(r.type==='secret')gh+='<input type="password" autocomplete="new-password" class="tx" placeholder="'+(v?'●●●● set · type to replace':'not set')+'">';
+        else if(r.type==='text')gh+='<input type="text" class="tx" value="'+esc(v||'')+'" autocapitalize="off" autocorrect="off" spellcheck="false">';
         else if(r.type==='choice')gh+='<select>'+r.choices.map(function(c){return '<option value="'+esc(c[0])+'"'+(v===c[0]?' selected':'')+'>'+esc(c[1])+'</option>';}).join('')+'</select>';
         else if(r.type==='hours')gh+='<label class="tog"><input type="checkbox" data-on'+(v?' checked':'')+'><span></span></label><input type="number" min="0" max="23" value="'+(v?v[0]:22)+'"><i>to</i><input type="number" min="0" max="23" value="'+(v?v[1]:7)+'"><i>h</i>';
         else gh+=(r.nullable?'<label class="tog"><input type="checkbox" data-on'+(v!=null?' checked':'')+'><span></span></label>':'')+'<input type="number" data-scale="'+sc+'" min="'+r.min+'" max="'+r.max+'" step="'+(r.step||1)+'" value="'+(v!=null?+(v/sc).toFixed(3):(r.default!=null?r.default/sc:''))+'">'+(r.unit?'<i>'+esc(r.unit)+'</i>':'');
         gh+='</div></div>';});
-      $('sets').innerHTML=gh;[].forEach.call($('sets').querySelectorAll('input,select'),function(i){i.oninput=i.onchange=function(){SDIRTY=true;$('smsg').textContent='not saved yet';$('smsg').className='msg grow';};});}
+      $('sets').innerHTML=gh;
+      var ta=$('talert');if(ta)ta.onclick=function(){ta.disabled=true;$('tmsg').textContent='sending…';api('test-alert',{}).then(function(j){ta.disabled=false;
+        $('tmsg').textContent=j.results?Object.keys(j.results).map(function(k){return k+': '+(j.results[k]?'sent':'FAILED');}).join(' · '):(j.error||'failed');$('tmsg').className='msg grow '+(j.results&&Object.keys(j.results).every(function(k){return j.results[k];})?'ok':'bad');});};[].forEach.call($('sets').querySelectorAll('input,select'),function(i){i.oninput=i.onchange=function(){SDIRTY=true;$('smsg').textContent='not saved yet';$('smsg').className='msg grow';};});}
     /* spend */
     var sp=S.spend,pct=Math.min(100,sp.usd/sp.limit*100);$('usd').textContent='$'+sp.usd.toFixed(2);$('usd2').textContent='of $'+sp.limit.toFixed(2)+' daily limit · '+sp.checks+' checks';
     $('ubar').className='bar'+(pct>=100?' bad':pct>=80?' warn':'');$('ubar').firstChild.style.width=pct+'%';
@@ -204,6 +208,8 @@
   $('mprev').onclick=function(){mission('preview','complete');};$('mdone').onclick=function(){mission('complete','complete');};$('mend').onclick=function(){mission('complete','ended');};
   $('ssave').onclick=function(){var set={},cur={};(S.settings||[]).forEach(function(r){cur[r.id]=r;});
     [].forEach.call($('sets').querySelectorAll('.sv'),function(el){var id=el.dataset.sid,t=el.dataset.t,r=cur[id],v,on=el.querySelector('[data-on]'),nums=el.querySelectorAll('input[type=number]');
+      if(t==='secret'){v=el.querySelector('input').value;if(v)set[id]=v;return;}
+      if(t==='text'){v=el.querySelector('input').value.trim();if(v!==(r.value||''))set[id]=v;return;}
       if(t==='bool')v=el.querySelector('input').checked;else if(t==='choice')v=el.querySelector('select').value;
       else if(t==='hours')v=on.checked?[+nums[0].value,+nums[1].value]:null;
       else v=(on&&!on.checked)||nums[0].value===''?null:+nums[0].value;

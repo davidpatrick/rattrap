@@ -304,8 +304,12 @@ tries lock it for a minute.
   recordings to keep, a size limit for them (oldest goes first), a low-disk
   warning, the size limit of a mission report (150 MB by default: catches and
   close calls first, then as many highlight clips as fit); and a few
-  fine-tuning numbers. Keys, passwords, camera addresses and model names are
-  deliberately not editable from a web page.
+  fine-tuning numbers; the AI key and models; and the notification services.
+  Keys are write-only: the panel can replace one but never shows it. Camera
+  addresses and the admin password stay in `cams.json`.
+- **Notifications** go to every service that is set up: Pushover, ntfy (free,
+  no account, self-hostable; the topic name is the secret) and Telegram (a
+  bot token and chat id). *Send test alert* tries each and says which took it.
 - **AI spend** today against the limit.
 
 Test runs (`RATTRAP_TEST=1`, or any `--test-*` command) are tallied in

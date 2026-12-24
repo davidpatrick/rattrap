@@ -137,6 +137,23 @@ SETTINGS = [
      "Off means any time. Catches are held to these hours too; the morning report is not."),
     ("alerts.report_hour", "Alerts", "Morning report at", "num", {"min": 0, "max": 23, "unit": "h", "nullable": True, "default": 7},
      "Hour of the day, camera time. Off sends no report."),
+    ("alerts.pushover.token", "Notifications", "Pushover app token", "secret", {}, "Pushover: $5 once per phone platform. The most reliable of the three."),
+    ("alerts.pushover.user", "Notifications", "Pushover user key", "secret", {}, ""),
+    ("alerts.ntfy.topic", "Notifications", "ntfy topic", "secret", {},
+     "ntfy: free, no account. Anyone who knows the topic can read your alerts, so make it long and random."),
+    ("alerts.ntfy.url", "Notifications", "ntfy server", "text", {"default": "https://ntfy.sh", "url": True}, "Change only if you run your own."),
+    ("alerts.ntfy.token", "Notifications", "ntfy access token", "secret", {}, "Only for a server that needs one."),
+    ("alerts.telegram.token", "Notifications", "Telegram bot token", "secret", {}, "Telegram: free. Make a bot with @BotFather, then message it once."),
+    ("alerts.telegram.chat", "Notifications", "Telegram chat id", "text", {"default": ""}, "The chat the bot should post to."),
+    ("alerts.url", "Notifications", "Site address for replay links", "text", {"default": "", "url": True}, "Alerts link back to the moment in Playback."),
+    ("vision.api_key", "AI", "Anthropic API key", "secret", {}, "Without one there are no rodent checks, trap watch or reports."),
+    ("vision.model", "AI", "Model for routine checks", "choice",
+     {"choices": [["claude-haiku-5-5", "Haiku 5.5 (cheapest; missed rodents in our tests)"], ["claude-sonnet-5-5", "Sonnet 5.5 (recommended)"],
+                  ["claude-opus-5-5", "Opus 5.5 (about twice the cost)"]], "default": "claude-sonnet-5-5"},
+     "Runs on every motion event, so this choice sets most of the bill."),
+    ("vision.track_model", "AI", "Model for trap tracking and debriefs", "choice",
+     {"choices": [["claude-sonnet-5-5", "Sonnet 5.5 (missed the catch in our test)"], ["claude-opus-5-5", "Opus 5.5 (recommended)"]],
+      "default": "claude-opus-5-5"}, "Runs a few times a night at most."),
     ("vision.max_usd_per_day", "AI", "Daily AI limit", "num", {"min": 0.5, "max": 25, "step": 0.5, "unit": "$", "default": 1.0},
      "When reached, motion alerts go out without the rodent check until midnight."),
     ("vision.boost_today", "AI", "Raise the limit for today only", "num", {"min": 0, "max": 50, "step": 0.5, "unit": "$", "nullable": True, "default": None},
@@ -178,7 +195,11 @@ def setting_get(sid):
         b = VISION.get("boost") or {}
         usage_roll()
         return b.get("usd") if b.get("day") == usage["day"] else None
-    return setting_roots()[root].get(key, next((o.get("default") for i, _, _, _, o, _ in SETTINGS if i == sid), None))
+    d = setting_roots()[root]
+    *path, last = key.split(".")
+    for k in path:
+        d = d.get(k) or {}
+    return d.get(last, next((o.get("default") for i, _, _, _, o, _ in SETTINGS if i == sid), None))
 
 
 def setting_put(sid, v):
@@ -194,7 +215,26 @@ def setting_put(sid, v):
         usage_roll()
         VISION["boost"] = {"day": usage["day"], "usd": v} if v else None
     else:
-        setting_roots()[root][key] = v
+        d = setting_roots()[root]
+        *path, last = key.split(".")
+        for k in path:
+            if not isinstance(d.get(k), dict):
+                d[k] = {}
+            d = d[k]
+        d[last] = v
+        if sid == "vision.api_key":
+            connect_ai()
+
+
+def connect_ai():
+    global vision_client
+    vision_client = None
+    if VISION.get("api_key") and VISION.get("enabled", True):
+        try:
+            import anthropic
+            vision_client = anthropic.Anthropic(api_key=VISION["api_key"], timeout=40.0)
+        except ImportError:
+            log("vision: the anthropic package is not installed; rodent check disabled")
 
 
 def setting_list():
@@ -202,10 +242,13 @@ def setting_list():
     rows = [(i, g, l, t, o, h) for i, g, l, t, o, h in SETTINGS]
     for c in cams:
         rows += [(f"cam.{c.id}.{k}", g, l.format(c.label), t, o, h) for k, g, l, t, o, h in CAM_SETTINGS]
-    order = ["Alerts", "AI", "Storage", "Fine tuning"]
+    order = ["Alerts", "Notifications", "AI", "Storage", "Fine tuning"]
     rows.sort(key=lambda r: order.index(r[1]))      # stable: camera rows join the end of their group
     for sid, group, label, typ, opt, hlp in rows:
         v = setting_get(sid)
+        if typ == "secret":          # never sent to the browser: only whether one is set
+            out.append(dict(id=sid, group=group, label=label, type=typ, help=hlp, value=bool(v)))
+            continue
         out.append(dict(opt, id=sid, group=group, label=label, type=typ, help=hlp,
                         value=opt.get("default") if v is None and not opt.get("nullable") and typ != "hours" else v))
     return out
@@ -214,6 +257,15 @@ def setting_list():
 def setting_check(row, v):
     """The value as it should be stored, or raises ValueError."""
     typ = row["type"]
+    if typ in ("secret", "text"):
+        if v is None or v == "":
+            return ""
+        if not isinstance(v, str) or len(v) > 300 or re.search(r"[\x00-\x1f]", v):
+            raise ValueError("not valid text")
+        v = v.strip()
+        if row.get("url") and not re.match(r"https?://[\w.-]+(:\d+)?(/\S*)?$", v):
+            raise ValueError("needs to be a web address starting with http")
+        return v
     if typ == "bool":
         return bool(v)
     if typ == "choice":
@@ -255,7 +307,12 @@ def settings_save(changes):
         setting_put(sid, v)
         saved[sid] = VISION.get("boost") if sid == "vision.boost_today" else v
     save_json(SETTINGS_FILE, saved)
-    log("settings changed: " + ", ".join(f"{k}={v}" for k, v in clean.items()))
+    secret = {r["id"] for r in rows.values() if r["type"] == "secret"}
+    try:
+        os.chmod(SETTINGS_FILE, 0o600)
+    except OSError:
+        pass
+    log("settings changed: " + ", ".join(f"{k}=" + ("(hidden)" if k in secret else str(v)) for k, v in clean.items()))
     return None
 
 
@@ -314,12 +371,7 @@ def load():
     MISSION_CFG.clear()
     MISSION_CFG.update(cfg.get("mission") or {})
     VISION = cfg.get("vision") or {}
-    if VISION.get("api_key") and VISION.get("enabled", True):
-        try:
-            import anthropic
-            vision_client = anthropic.Anthropic(api_key=VISION["api_key"], timeout=40.0)
-        except ImportError:
-            log("vision: the anthropic package is not installed; rodent check disabled")
+    connect_ai()
     try:
         usage.update(json.load(open(USAGE)))
     except (OSError, ValueError):
@@ -625,46 +677,103 @@ def resume():
             c.service_t0, c.service_seen = since, now
 
 
-def send_alert(cam, ev, test=False, title=None, message=None, priority=None, force=False):
-    """Push one motion alert through Pushover, with the event's still attached if it exists."""
-    if paused() and not (test or force):
-        return False
-    po = ALERTS.get("pushover") or {}
-    if not (po.get("token") and po.get("user")):
-        return False
-    t0 = ev["t0"]
-    base = (ALERTS.get("url") or "").rstrip("/")
-    fields = {"token": po["token"], "user": po["user"],
-              "title": title or "RATTRAP" + (" test" if test else ""),
-              "message": message or ("Test alert from " if test else "Motion on ") + cam.label,
-              "timestamp": str(int(t0)),
-              "priority": str(ALERTS.get("priority", 0) if priority is None else priority)}
-    if base:
-        fields["url"] = f"{base}/#cam={cam.id}&t={int(t0 * 1000)}"
-        fields["url_title"] = "Replay in RATTRAP"
+def multipart(fields, files=()):
+    """(body, content type) for a form post; files are (field, filename, bytes)."""
     bnd = "rattrap" + os.urandom(8).hex()
     body = b"".join(f'--{bnd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
                     for k, v in fields.items())
+    for field, name, data in files:
+        body += (f'--{bnd}\r\nContent-Disposition: form-data; name="{field}"; filename="{name}"\r\n'
+                 f'Content-Type: image/jpeg\r\n\r\n').encode() + data + b"\r\n"
+    return body + f"--{bnd}--\r\n".encode(), f"multipart/form-data; boundary={bnd}"
+
+
+def via_pushover(c, title, message, link, img, priority, t0):
+    fields = {"token": c["token"], "user": c["user"], "title": title, "message": message,
+              "timestamp": str(int(t0)), "priority": str(priority)}
+    if link:
+        fields["url"], fields["url_title"] = link, "Replay in RATTRAP"
+    body, ctype = multipart(fields, [("attachment", "motion.jpg", img)] if img else [])
+    req = urllib.request.Request("https://api.pushover.net/1/messages.json", data=body, headers={"Content-Type": ctype})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.load(r).get("status") == 1
+
+
+def via_ntfy(c, title, message, link, img, priority, t0):
+    """ntfy.sh or a self-hosted ntfy server: free, no account needed, the topic name is the secret."""
+    enc = lambda v: "=?UTF-8?B?" + base64.b64encode(v.encode()).decode() + "?="     # headers are ASCII only
+    head = {"Title": enc(title), "Priority": str({-2: 1, -1: 2, 0: 3, 1: 4, 2: 5}.get(priority, 3)), "Tags": "rat"}
+    if link:
+        head["Click"] = link
+    if c.get("token"):
+        head["Authorization"] = "Bearer " + c["token"]
+    if img:
+        head["Message"], head["Filename"] = enc(message), "rattrap.jpg"
+    url = (c.get("url") or "https://ntfy.sh").rstrip("/") + "/" + urllib.parse.quote(c["topic"], safe="")
+    req = urllib.request.Request(url, data=img or message.encode(), headers=head, method="POST")
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return r.status == 200
+
+
+def via_telegram(c, title, message, link, img, priority, t0):
+    text = f"{title}\n{message}" + (f"\n{link}" if link else "")
+    base = (c.get("api") or "https://api.telegram.org").rstrip("/") + "/bot" + c["token"]
+    fields = {"chat_id": c["chat"], "disable_notification": "true" if priority < 0 else "false"}
+    if img:
+        body, ctype = multipart(dict(fields, caption=text[:1000]), [("photo", "rattrap.jpg", img)])
+        req = urllib.request.Request(base + "/sendPhoto", data=body, headers={"Content-Type": ctype})
+    else:
+        body, ctype = multipart(dict(fields, text=text[:4000]))
+        req = urllib.request.Request(base + "/sendMessage", data=body, headers={"Content-Type": ctype})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return bool(json.load(r).get("ok"))
+
+
+# name -> (sender, the fields it cannot work without)
+CHANNELS = {"pushover": (via_pushover, ("token", "user")), "ntfy": (via_ntfy, ("topic",)),
+            "telegram": (via_telegram, ("token", "chat"))}
+
+
+def channels_ready():
+    return [n for n, (_, need) in CHANNELS.items()
+            if all((ALERTS.get(n) or {}).get(k) for k in need) and (ALERTS.get(n) or {}).get("enabled", True)]
+
+
+def send_alert(cam, ev, test=False, title=None, message=None, priority=None, force=False, results=None):
+    """Push one alert through every notification service that is set up, with the event's still
+    attached if it exists. True if at least one took it."""
+    if paused() and not (test or force):
+        return False
+    ready = channels_ready()
+    if not ready:
+        return False
+    t0 = ev["t0"]
+    base = (ALERTS.get("url") or "").rstrip("/")
+    title = title or "RATTRAP" + (" test" if test else "")
+    message = message or ("Test alert from " if test else "Motion on ") + cam.label
+    priority = ALERTS.get("priority", 0) if priority is None else priority
+    link = f"{base}/#cam={cam.id}&t={int(t0 * 1000)}" if base else ""
+    img = None
     for name in (ev["id"], "latest-" + cam.id):
         try:
             img = open(os.path.join(THUMBS, name + ".jpg"), "rb").read()
+            break
         except OSError:
             continue
-        body += (f'--{bnd}\r\nContent-Disposition: form-data; name="attachment"; filename="motion.jpg"\r\n'
-                 f'Content-Type: image/jpeg\r\n\r\n').encode() + img + b"\r\n"
-        break
-    body += f"--{bnd}--\r\n".encode()
-    req = urllib.request.Request("https://api.pushover.net/1/messages.json", data=body,
-                                 headers={"Content-Type": f"multipart/form-data; boundary={bnd}"})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as r:
-            ok = json.load(r).get("status") == 1
-    except Exception as e:
-        detail = e.read().decode("utf8", "replace")[:200] if hasattr(e, "read") else e
-        log(f"{cam.id}: alert failed: {detail}")
-        return False
-    log(f"{cam.id}: alert sent" if ok else f"{cam.id}: alert rejected")
-    return ok
+    sent = []
+    for n in ready:
+        try:
+            ok = CHANNELS[n][0](ALERTS[n], title, message, link, img, priority, t0)
+        except Exception as e:
+            detail = e.read().decode("utf8", "replace")[:200] if hasattr(e, "read") else str(e)[:200]
+            log(f"{cam.id}: {n} alert failed: {detail}")
+            ok = False
+        if results is not None:
+            results[n] = ok
+        if ok:
+            sent.append(n)
+    log(f"{cam.id}: alert sent ({', '.join(sent)})" if sent else f"{cam.id}: alert not delivered")
+    return bool(sent)
 
 
 # --------------------------------------------------------------------- intel
@@ -2311,7 +2420,7 @@ def admin_state():
                       "limit": max(VISION.get("max_usd_per_day", 1.0), (VISION.get("boost") or {}).get("usd", 0)
                                    if (VISION.get("boost") or {}).get("day") == usage["day"] else 0), "history": usage.get("history", {}),
                       "tests_usd": tests.get("usd", 0), "tests_day": tests.get("day")},
-            "vision": bool(vision_client), "jobs": len(track_jobs), "now": time.time(),
+            "vision": bool(vision_client), "channels": channels_ready(), "jobs": len(track_jobs), "now": time.time(),
             "settings": setting_list(), "storage": {k: v for k, v in storage_state().items() if k != "files"},
             "missions": mission_list(), "mission": mission_now(), "notes": load_json(MISSION_NOTES, {}),
             "preview": os.path.exists(os.path.join(MISSIONS, "preview", "mission.json")),
@@ -2330,6 +2439,13 @@ async def admin(path, head, body, loop):
         return 400, {"error": "bad request"}
     if path == "/_admin/state":
         return 200, admin_state()
+    if path == "/_admin/test-alert":
+        res = {}
+        if not channels_ready():
+            return 400, {"error": "no notification service is set up"}
+        await loop.run_in_executor(None, lambda: send_alert(
+            cams[0], {"id": "latest-" + cams[0].id, "t0": time.time()}, test=True, results=res))
+        return 200, {"results": res}
     if path == "/_admin/settings":
         if not isinstance(req.get("set"), dict):
             return 400, {"error": "bad request"}
