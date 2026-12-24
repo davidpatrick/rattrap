@@ -259,6 +259,9 @@ scoreboard, sightings night by night, the ten longest visits, and a debrief
 written by the model from that record. *Preview report* builds the same page
 without ending anything. Private notes stay in the admin panel.
 
+The last closed mission can be reopened: its record and counters come back
+and its report is withdrawn until it is closed again.
+
 Closing a mission resets the live counters. Until the next one is started from
 the admin panel, the front page shows the case files (`/mission/` lists them at
 any time) with a link through to the cameras.

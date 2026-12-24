@@ -1833,6 +1833,9 @@ def package_mission(name, outcome, preview=False):
     name = re.sub(r"[^\w .,'&()#/-]", "", name or cur.get("name") or "").strip()[:60] or f"Mission {n:03d}"
     slug = "preview" if preview else f"{n:03d}-" + (re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "mission")
     d = os.path.join(MISSIONS, slug)
+    old = cur.get("slug")           # a reopened mission keeps what its first report saved
+    if not preview and old and old != slug and os.path.isdir(os.path.join(MISSIONS, old)) and not os.path.exists(d):
+        os.rename(os.path.join(MISSIONS, old), d)
     if preview:
         shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d, exist_ok=True)
@@ -1861,6 +1864,9 @@ def package_mission(name, outcome, preview=False):
                 got["clip"] = True
         except Exception:
             pass
+        for kind, fn in (("strip", f"{ev_id}-strip.jpg"), ("thumb", f"{ev_id}-thumb.jpg"), ("clip", ev_id + ".mp4")):
+            if os.path.exists(os.path.join(d, fn)):     # kept from before a reopen, footage since pruned
+                got[kind] = True
         return got
 
     kills_out = [dict(c, **keep(c["id"], c["cam"], c["t"], 15, 60)) for c in catches]
@@ -2084,6 +2090,27 @@ async def admin(path, head, body, loop):
         save_json(MISSION, {"n": cur["n"], "start": round(time.time(), 1), "name": nm})
         resume()
         log(f"mission {cur['n']} started" + (f": {nm}" if nm else ""))
+        return 200, admin_state()
+    if path == "/_admin/mission/reopen":
+        done = mission_list()
+        if mission_now()["active"] or not done:
+            return 400, {"error": "there is no closed mission to reopen"}
+        last = done[-1]
+        saved = os.path.join(MISSIONS, last["slug"], "sightings.json")
+        if not os.path.exists(saved):
+            return 400, {"error": "that mission's record is missing"}
+        with arch_lock:
+            shutil.copyfile(saved, SIGHTINGS)
+        save_json(os.path.join(MISSIONS, "index.json"), done[:-1])
+        save_json(MISSION, {"n": last["n"], "start": last["start"], "name": last["name"], "slug": last["slug"]})
+        for e in load_json(SIGHTINGS, []):
+            if e.get("caught"):
+                for c in cams:
+                    if c.id == e["cam"] and any(t.get("status") == "caught" for t in traps_for(c.id)):
+                        c.caught_at = max(c.caught_at, e["t0"])
+        resume()
+        loop.run_in_executor(None, build_intel)
+        log(f"mission {last['n']} reopened: {last['name']}")
         return 200, admin_state()
     if path == "/_admin/mission/notes":
         if not any(m["slug"] == req.get("slug") for m in mission_list()):

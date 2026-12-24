@@ -80,7 +80,7 @@
   <h2>MISSION</h2><div class="sub">completing a mission halts everything and freezes the catches, close calls, map, scoreboard and best clips into a report with its own link · the live counters then start from zero</div>
   <div class="panel">
     <div id="mnow" class="sub" style="color:var(--grn-br)"></div>
-    <div class="row" id="mstart" style="display:none;margin-bottom:6px"><button class="pri" id="mgo">START NEXT MISSION</button></div>
+    <div class="row" id="mstart" style="display:none;margin-bottom:6px"><button class="pri" id="mgo">START NEXT MISSION</button><button id="mre">REOPEN LAST MISSION</button></div>
     <label style="margin-top:0">MISSION NAME</label><input id="mname" maxlength="60" placeholder="e.g. The car, December">
     <label id="mnl">PRIVATE NOTES (ONLY SHOWN HERE)</label><textarea id="mnotes" maxlength="2000"></textarea>
     <div class="row" style="margin-top:12px"><button id="mprev">PREVIEW REPORT</button><button class="pri" id="mdone">☠ MISSION COMPLETE</button><button class="warn" id="mend">END WITHOUT A CATCH</button></div>
@@ -178,6 +178,7 @@
       if(j._code!==200)return say(esc(j.error||'failed'),'bad');S=j;render();
       say((path==='preview'?'preview ready: ':'mission closed: ')+'<a href="../mission/?m='+esc(j.done.slug)+'" target="_blank">open the report</a>','ok');});}
   $('mgo').onclick=function(){api('mission/start',{name:$('mname').value}).then(function(j){if(j._code===200){S=j;$('mname').value='';render();$('mmsg').textContent='started · recording again · the traps are recalibrated once the view is quiet';$('mmsg').className='msg ok';}else{$('mmsg').textContent=j.error||'failed';$('mmsg').className='msg bad';}});};
+  $('mre').onclick=function(){if(!confirm('Reopen the last mission? Its report is withdrawn, its counters come back and everything starts running again.'))return;api('mission/reopen',{}).then(function(j){if(j._code===200){S=j;render();$('mmsg').textContent='reopened · running again';$('mmsg').className='msg ok';}else{$('mmsg').textContent=j.error||'failed';$('mmsg').className='msg bad';}});};
   $('mprev').onclick=function(){mission('preview','complete');};$('mdone').onclick=function(){mission('complete','complete');};$('mend').onclick=function(){mission('complete','ended');};
   $('recal').onclick=function(){var b=this;b.disabled=true;api('recalibrate',{}).then(function(j){$('rmsg').textContent=j.note||j.error||'';$('rmsg').className='msg grow '+(j._code===200?'ok':'bad');setTimeout(function(){b.disabled=false;},60000);});};
   setInterval(function(){if(S&&!Object.keys(DIRTY).length&&!Object.keys(FOUND).length)load();},30000);
