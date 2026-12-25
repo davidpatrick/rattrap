@@ -2034,6 +2034,7 @@ async def motion(cam):
                 # Compared as slow averages: two single frames of a still scene differ by as much
                 # as the trigger, depending on where each falls between keyframes.
                 if (ev is None and vision_client and VISION.get("trap_watch", True) and not cam.service_t0 and not paused()
+                        and frames > 20 * MFPS       # not before the slow average has settled
                         and now - last_hit > 10 and now - glob_at > 30 and now - scene_at >= 60):
                     scene_at = now
                     still = bytes(min(255, int(v + 0.5)) for v in slow)
