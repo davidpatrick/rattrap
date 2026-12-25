@@ -367,9 +367,12 @@ track, and distances are approximate, more so on a wide-angle overhead camera.
 ### Morning report
 
 One push a day at `alerts.report_hour` (local time, default 7; `null` turns it
-off) covering the last 24 hours: catches, rodent sightings per camera with
-times, trap changes, other motion, cameras offline, and what the vision checks
-cost. Preview it with `docker compose exec rattrap python /opt/rattrap/rattrap.py --test-report`
+off) covering the time since the last one. Its first line answers "is there a
+new one?": a new catch, live sightings, or NO NEW RODENTS. A caught animal
+still lying in view is not a sighting, and a catch from an earlier report is
+named as old. The picture is only ever of something new, and the last line
+says what it shows. Then trap changes, other motion, cameras offline, and
+what the vision checks cost. Preview it with `docker compose exec rattrap python /opt/rattrap/rattrap.py --test-report`
 (add `--send` to push it).
 
 ## Security — read before exposing this to the internet

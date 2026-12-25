@@ -976,7 +976,9 @@ def kills(arch, now):
     # sightings after the last catch: is there another one?
     # (a body in view keeps tripping brief "sightings" on its own camera: those have under
     # three seconds of movement, where every live visit measured so far had more)
-    since = [t for t, c, act in seen if t > prev + 60 and (c != out[-1]["cam"] or act >= 3)] if out else []
+    cs = [e for e in arch if e.get("caught")]
+    since = [e["t0"] for e in sorted((e for e in arch if e.get("rat") and e.get("kind") != "trap"), key=lambda e: e["t0"])
+             if e["t0"] > prev + 60 and not is_body(e, cs)] if out else []
     return {"catches": out, "since": {"sightings": len(since), "last": since[-1] if since else None}}
 
 
@@ -1433,6 +1435,8 @@ def retrack(cam, job, loop):
                            priority=VISION.get("rat_priority", 1))
     if job["mode"] == "service":
         if not holding:
+            if cam.caught_at:
+                body_gone(cam.id, now)
             cam.caught_at = 0.0        # the body is gone: sightings count again
         refresh_ref(cam)
     build_intel()
@@ -1607,33 +1611,84 @@ def trap_review(cam, loop, changed, heard=False):
 
 
 # ------------------------------------------------------------- morning report
-def build_report(now=None):
-    """(title, message, camera, event) summarising the last 24 hours."""
+def is_body(e, catches):
+    """True if this "sighting" is most likely the body of an earlier catch, still lying in view.
+    While a body is in a camera's view, whatever trips motion there gets described as a rodent.
+    A live visit measured so far always moved for three seconds or more; and a fifth of the
+    picture changing at once is a person or the light, not an animal."""
+    for c in catches:
+        if c["cam"] == e["cam"] and c["t0"] < e["t0"] <= c.get("cleared", c["t0"] + 86400):
+            return (e.get("active") or 0) < 3 or (e.get("peak") or 0) >= 20
+    return False
+
+
+def body_gone(cam_id, t):
+    """The caught animal has been taken away: note when, on the catch itself."""
+    last = None
+    for e in events:
+        if e.get("caught") and e["cam"] == cam_id and "cleared" not in e:
+            last = e
+    for e in ([] if last else load_json(SIGHTINGS, [])):
+        if e.get("caught") and e["cam"] == cam_id and "cleared" not in e:
+            last = e
+    if last:
+        last["cleared"] = round(t, 1)
+        archive(last)
+
+
+def build_report(now=None, since=None):
+    """(title, message, camera, event) for the morning push: what happened since the last one.
+    The first line is the answer to "is there a new one?"; the picture is only ever of
+    something new, and says so."""
     now = now or time.time()
-    recent = [e for e in events if e["t0"] >= now - 86400]
-    hm = lambda t: time.strftime("%H:%M", local(t))
+    last_sent = usage.get("report_t") or 0
+    since = since or (last_sent if last_sent > now - 36 * 3600 else now - 86400)
     label = {c.id: c.label for c in cams}
+    today = time.strftime("%j", local(now))
+    when = lambda t: time.strftime("%H:%M" if time.strftime("%j", local(t)) == today else "%a %H:%M", local(t))
+    arch = load_json(SIGHTINGS, [])
+    catches = sorted((e for e in arch if e.get("caught")), key=lambda e: e["t0"])
+    recent = [e for e in events if e["t0"] >= since]
+    caught = [e for e in recent if e.get("caught")]
+    seen = [e for e in recent if e.get("rat") and not e.get("caught") and e.get("kind") != "trap"]
+    rats = [e for e in seen if not is_body(e, catches)]
+    bodies = len(seen) - len(rats)
+    # trap changes worth a line: not "something small shifted", and not a guess
+    trapev = [e for e in recent if e.get("kind") == "trap" and not e.get("caught")
+              and (e.get("ai") or {}).get("subject") != "object_moved" and (e.get("ai") or {}).get("conf") != "low"]
+    other = [e for e in recent if not e.get("rat") and e.get("kind") not in ("trap", "sound")]
+    held = [c for c in catches if "cleared" not in c and now - c["t0"] < 7 * 86400
+            and any(t.get("status") == "caught" for t in traps_for(c["cam"]))]
     lines = []
     if paused():
         lines.append("PAUSED since " + time.strftime("%a %H:%M", local(PAUSE["since"]))
                      + ": no checks or alerts are running. Resume it in the admin panel.")
-    caught = [e for e in recent if e.get("caught")]
-    rats = [e for e in recent if e.get("rat") and not e.get("caught")]
-    traps = [e for e in recent if e.get("kind") == "trap" and not e.get("caught")]
-    other = [e for e in recent if not e.get("rat") and e.get("kind") != "trap"]
     if caught:
-        lines.append("\u2620 CAUGHT: " + "; ".join(f"{label.get(e['cam'], e['cam'])} {hm(e['t0'])}" for e in caught))
+        lines.append("\u2620 NEW CATCH: " + "; ".join(
+            f"{label.get(e['cam'], e['cam'])} at {when(e['t0'])}"
+            + (f" (trap {e['ai']['trap']})" if (e.get("ai") or {}).get("trap") else "") for e in caught))
     if rats:
         per = {}
         for e in rats:
-            per.setdefault(e["cam"], []).append(hm(e["t0"]))
-        lines.append(f"Rodent sightings: {len(rats)} - " + "; ".join(
-            f"{label.get(c, c)}: {', '.join(t[:6])}{' ...' if len(t) > 6 else ''}" for c, t in per.items()))
-    else:
-        lines.append("Rodent sightings: none")
-    for e in traps[-4:]:
-        lines.append(f"{label.get(e['cam'], e['cam'])} {hm(e['t0'])}: {e['ai']['desc']}")
-    tr = [t for t in globals()["traps"]() if t.get("status")]
+            per.setdefault(e["cam"], []).append(when(e["t0"]))
+        after = [e for e in rats if caught and e["t0"] > caught[-1]["t0"] + 60]
+        lines.append(f"{len(rats)} live rodent sighting{'s' if len(rats) != 1 else ''} since {when(since)}: " + "; ".join(
+            f"{label.get(c, c)} {', '.join(t[:5])}{' ...' if len(t) > 5 else ''}" for c, t in per.items()))
+        if caught:
+            lines.append(f"{len(after)} of them after the catch: there may be another." if after
+                         else "None after the catch.")
+    elif not caught:
+        last = catches[-1] if catches else None
+        lines.append(f"NO NEW RODENTS since {when(since)}."
+                     + (f" Nothing live seen since the {when(last['t0'])} catch." if last and now - last["t0"] < 7 * 86400 else ""))
+    for c in held:
+        if c not in caught:
+            lines.append(f"The {when(c['t0'])} catch is still in its trap on {label.get(c['cam'], c['cam'])}: not a new one.")
+    if bodies:
+        lines.append(f"({bodies} brief re-detection{'s' if bodies != 1 else ''} of a caught animal's body not counted.)")
+    for e in trapev[-3:]:
+        lines.append(f"{label.get(e['cam'], e['cam'])} {when(e['t0'])}: {e['ai']['desc']}")
+    tr = [t for t in traps() if t.get("status")]
     if tr:
         armed = [t for t in tr if t["status"] == "armed"]
         rest = ", ".join(f"{t['id']} {t['status']}" for t in tr if t["status"] != "armed")
@@ -1646,7 +1701,12 @@ def build_report(now=None):
                      f" (daily limit ${VISION.get('max_usd_per_day', 1.0):.2f})")
     best = (caught or rats or [None])[-1]
     cam = next((c for c in cams if best and c.id == best["cam"]), cams[0])
-    title = "RATTRAP: " + (f"\u2620 {len(caught)} caught" if caught else f"{len(rats)} sighting{'s' if len(rats) != 1 else ''}" if rats else "quiet night")
+    if best:
+        lines.append(f"Picture: {'the catch' if best.get('caught') else 'the latest sighting'}, {cam.label} at {when(best['t0'])}.")
+    else:
+        lines.append(f"Picture: {cam.label} as it looks now.")
+    title = "RATTRAP morning: " + (f"\u2620 {len(caught)} new catch{'es' if len(caught) != 1 else ''}" if caught
+                                   else f"{len(rats)} live sighting{'s' if len(rats) != 1 else ''}" if rats else "no new rodents")
     return title, "\n".join(lines)[:1000], cam, best or {"id": "latest-" + cam.id, "t0": now}
 
 
@@ -1721,6 +1781,7 @@ def morning(send=True):
         msg = (msg + "\n" + tips)[:1000]
     if send:
         usage["since"] = {"checks": 0, "usd": 0.0}
+        usage["report_t"] = round(time.time(), 1)
         save_usage()
         send_alert(cam, ev, title=title, message=msg, priority=0, force=True)
     return title, msg
@@ -2667,7 +2728,13 @@ async def main():
                 here = traps_for(c.id)
                 tracked = any("status" in t for t in here)
                 if c.id == e["cam"] and (not tracked or any(t.get("status") == "caught" for t in here)):
-                    c.caught_at = max(c.caught_at, e["t0"])
+                    if "cleared" not in e:
+                        c.caught_at = max(c.caught_at, e["t0"])
+                elif c.id == e["cam"] and "cleared" not in e:
+                    # its trap no longer holds it and nobody noted when it went: the trap's last change
+                    t = next((t for t in traps() if t["id"] == (e.get("ai") or {}).get("trap")), None)
+                    e["cleared"] = max(e["t0"] + 60, (t or {}).get("since") or time.time())
+                    archive(e)
     log("cameras: " + ", ".join(f"{c.id} ({c.mac}, last {c.ip})" for c in cams))
     server = await asyncio.start_server(http, "0.0.0.0", PORT)
     loop.run_in_executor(None, build_intel)
