@@ -20,9 +20,12 @@ camera that offers an RTSP stream.
 - **Playback timeline** per day with 24h / 6h / 1h / 10m zoom: green where
   footage exists, amber where motion was detected, red where a rodent was
   seen. Drag to scrub, jump event to event, 1-8x speed.
-- **Motion detection** on each camera's low-res stream (plain frame
-  differencing — a few percent of one CPU core per camera), with a thumbnail per
-  event.
+- **Motion detection** on each camera's low-res stream (frame differencing
+  against both the last frame and a running average of the picture — a few
+  percent of one CPU core per camera), with a thumbnail per event. The average
+  is what makes it ignore the "pulse" a low-bitrate stream shows on fine detail
+  at every keyframe: on a wire cage trap that pulse alone looked like motion
+  about every four minutes, day and night.
 - **Optional AI rodent check**: a vision model looks at each motion event and
   flags the ones with an actual rat or mouse in view.
 - **INTEL tab**: heatmap of rodent movement, a scoreboard per trap, and

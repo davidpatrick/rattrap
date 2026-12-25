@@ -66,6 +66,12 @@ MOTION = {
     "min": 45,        # ...and this many changed pixels make a "hit" (of 57,600)
     "max": 0.40,      # more than this fraction changed = lighting/IR switch, ignored
     "hits": 2,        # consecutive hits needed to open an event
+    # A low-bitrate stream redraws fine detail at every keyframe (every 2 s on a Tapo). On a wire
+    # cage that alone was 40-70 "changed" pixels, frame after frame, with nothing moving. So a
+    # changed pixel must also differ from the running average of the picture, which a pulse that
+    # repeats every 2 s is already part of and an animal is not.
+    "bg": 0.2,        # how fast that average follows the camera, per frame (0 = off)
+    "bg_px": 22,      # how far from the average a changed pixel must be
     "quiet": 8,       # seconds without a hit that close an event
     "maxlen": 120,    # split events longer than this many seconds
     # regions ignored, as [x0, y0, x1, y1] fractions of the frame. Default hides
@@ -98,6 +104,7 @@ class Cam:
         self.last_review = 0.0
         self.last_rat_alert = 0.0
         self.last_trap = 0.0
+        self.trap_idle = 0          # trap checks in a row that found nothing changed
         self.ref_jpg = None                 # the still scene, as the trap watch last saw it
         self.heard_at = 0.0                 # when a snap was last heard
         self.still_n, self.still_since = 0, 0.0   # still-scene checks in a row that found an animal
@@ -825,18 +832,31 @@ def trap_text(cam_id):
 CELL = 20    # the frame is split into 20-pixel cells to find where movement is densest
 
 
-def centroid(cur, prev, px):
+def moved(cur, prev, px, bg=None, bg_px=0):
+    """Indexes of the pixels that changed since the last frame and, given the running average
+    of the picture, are also unlike that average."""
+    idx = [i for i, (a, b) in enumerate(zip(cur, prev)) if a - b > px or b - a > px]
+    if bg is not None:
+        idx = [i for i in idx if abs(cur[i] - bg[i]) > bg_px]
+    return idx
+
+
+def blend(avg, cur, a):
+    """Running average of the frames: avg moved a fraction a of the way to cur."""
+    return list(cur) if avg is None else [b + a * (c - b) for b, c in zip(avg, cur)]
+
+
+def centroid(cur, prev, px, idx=None):
     """Where in the frame the movement is, as 0-1 fractions: the centre of the densest patch
     of changed pixels. (The centre of every changed pixel wanders with sensor noise; on real
     visits it put the rat in the middle of the floor while it ran along the seat top.)"""
     gw, gh = MW // CELL, MH // CELL
     cells = [0] * (gw * gh)
     pts = []
-    for i, (a, b) in enumerate(zip(cur, prev)):
-        if a - b > px or b - a > px:
-            x, y = i % MW, i // MW
-            cells[min(gh - 1, y // CELL) * gw + x // CELL] += 1
-            pts.append((x, y))
+    for i in (moved(cur, prev, px) if idx is None else idx):
+        x, y = i % MW, i // MW
+        cells[min(gh - 1, y // CELL) * gw + x // CELL] += 1
+        pts.append((x, y))
     if not pts:
         return None
     best = max(range(len(cells)), key=cells.__getitem__)
@@ -1540,6 +1560,8 @@ def trap_review(cam, loop, changed, heard=False):
         log(f"{cam.id}: trap check failed: {str(e)[:200]}")
         return
     now = time.time()
+    if not heard:
+        cam.trap_idle = cam.trap_idle + 1 if v["change"] in ("no_change", "lighting_only") else 0
     why = "snap heard" if heard else f"{changed} px changed"
     log(f"{cam.id}: trap check ({why}): {v['change']} ({v['confidence']}) {v['description'][:90]}")
     if v["change"] == "animal_present":
@@ -1944,6 +1966,8 @@ async def motion(cam):
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         procs.add(p)
         prev, streak, ev, last_hit, alerted = None, 0, None, 0.0, False
+        bg = slow = None      # the picture as it normally is: a quick and a slow average of the frames
+        frames, glob_at = 0, 0.0
         try:
             while True:
                 cur = await asyncio.wait_for(p.stdout.readexactly(n), 30)
@@ -1953,7 +1977,10 @@ async def motion(cam):
                         cur[a:b] = bytes(b - a)
                 now = time.time()
                 if prev is not None:
-                    changed = sum(1 for a, b in zip(cur, prev) if a - b > px or b - a > px)
+                    idx = moved(cur, prev, px, bg if m.get("bg") else None, m.get("bg_px", 22))
+                    changed = len(idx)
+                    if changed > m["max"] * n:
+                        glob_at = now
                     hit = m["min"] <= changed <= m["max"] * n
                     streak = streak + 1 if hit else 0
                     if hit:
@@ -1973,7 +2000,7 @@ async def motion(cam):
                     if ev is not None:
                         if hit:   # seconds of actual movement, not time since it began
                             ev["active"] = round(ev["active"] + 1 / MFPS, 1)
-                            pos = centroid(cur, prev, px) if len(ev["track"]) < 400 else None
+                            pos = centroid(cur, prev, px, idx) if len(ev["track"]) < 400 else None
                             if pos:
                                 ev["track"].append([round(now - ev["t0"], 1), pos[0], pos[1]])
                         if vision_client:
@@ -1998,20 +2025,29 @@ async def motion(cam):
                                 loop.run_in_executor(None, archive, ev)
                             ev, cam.motion = None, False
                             save_events()
+                frames += 1
+                if m.get("bg"):
+                    bg = blend(bg, cur, m["bg"])
+                if frames % MFPS == 1:      # once a second is plenty for the slow one
+                    slow = blend(slow, cur, 0.15)
                 # trap watch: once a minute while nothing moves, has the still scene changed?
+                # Compared as slow averages: two single frames of a still scene differ by as much
+                # as the trigger, depending on where each falls between keyframes.
                 if (ev is None and vision_client and VISION.get("trap_watch", True) and not cam.service_t0 and not paused()
-                        and now - last_hit > 10 and now - scene_at >= 60):
+                        and now - last_hit > 10 and now - glob_at > 30 and now - scene_at >= 60):
                     scene_at = now
+                    still = bytes(min(255, int(v + 0.5)) for v in slow)
                     diff = n if scene_ref is None else sum(
-                        1 for a, b in zip(cur, scene_ref) if a - b > px or b - a > px)
+                        1 for a, b in zip(still, scene_ref) if a - b > px or b - a > px)
                     if scene_ref is None or cam.ref_jpg is None or diff > m["max"] * n:
                         # first look, or the whole picture changed (day/night switch): new reference
-                        scene_ref = bytes(cur)
+                        scene_ref = still
                         loop.run_in_executor(None, refresh_ref, cam)
                     elif (diff >= VISION.get("trap_min_px", 60)
-                          and now - cam.last_trap >= VISION.get("trap_every", 300)
+                          # after answers of "nothing changed" in a row, look less often: 5, 10, 20 minutes
+                          and now - cam.last_trap >= VISION.get("trap_every", 300) * min(4, 2 ** max(0, cam.trap_idle - 1))
                           and vision_budget_ok()):
-                        cam.last_trap, scene_ref = now, bytes(cur)
+                        cam.last_trap, scene_ref = now, still
                         loop.run_in_executor(None, trap_review, cam, loop, diff)
                 prev = cur
         except (asyncio.IncompleteReadError, asyncio.TimeoutError, OSError):
