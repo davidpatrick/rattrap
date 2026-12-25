@@ -105,6 +105,7 @@ class Cam:
         self.last_rat_alert = 0.0
         self.last_trap = 0.0
         self.trap_idle = 0          # trap checks in a row that found nothing changed
+        self.switch_at = 0.0        # when most of the picture last changed at once (day/night switch, door, person)
         self.ref_jpg = None                 # the still scene, as the trap watch last saw it
         self.heard_at = 0.0                 # when a snap was last heard
         self.still_n, self.still_since = 0, 0.0   # still-scene checks in a row that found an animal
@@ -1925,6 +1926,18 @@ def on_bang(cam, level, loop):
     last_bang = now
     if now < snap_mute:
         return
+    # A camera clicks, right beside its own microphone, when it switches between night and day
+    # vision. Wait a few seconds and see whether the whole picture changed around the sound.
+    loop.call_later(5, heard_snap, cam, level, loop, now)
+
+
+def heard_snap(cam, level, loop, now):
+    global snap_mute
+    sw = [c for c in cams if abs(c.switch_at - now) < 12]
+    if sw:
+        log(f"{cam.id}: snap ignored (level {int(level)}): {sw[0].id} switched between night and day vision, or the "
+            "whole view changed, at the same moment")
+        return
     snap_log[:] = [x for x in snap_log if now - x[0] < 1800]
     duds = [x for x in snap_log if not x[1] and now - x[0] > 60]
     if len(duds) >= 3 and not any(x[1] for x in snap_log):
@@ -2042,6 +2055,8 @@ async def motion(cam):
                     changed = len(idx)
                     if changed > m["max"] * n:
                         glob_at = now
+                    if changed > 0.15 * n:
+                        cam.switch_at = now
                     hit = m["min"] <= changed <= m["max"] * n
                     streak = streak + 1 if hit else 0
                     if hit:

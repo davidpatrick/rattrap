@@ -219,6 +219,12 @@ must also be sharp. A door is a low thump (measured sharpness 0.00-0.05 on 28
 of 35 daytime bangs), a trap firing a crack (0.17 and 0.85 on the two real
 ones on record); `snap_sharp` (default 0.08) is the line between them.
 
+One sharp click is the camera's own: its filter clacks, right beside the
+microphone, each time it switches between night and day vision. At dawn and
+dusk that read as a snap, and comparing a night picture with a day one then
+had the model report a cage door as closed. A bang within seconds of most of
+the picture changing at once is ignored.
+
 By day the microphones hear doors, traffic and people. Three bangs in half an
 hour that moved nothing switch snap-triggered checks off for 30 minutes; the
 motion-based trap watch carries on. `vision.boost` (`{"day": "YYYY-MM-DD",
