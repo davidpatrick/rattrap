@@ -1137,6 +1137,15 @@ def classify(frames, cam=None):
                  "edge of the frame. Do not count it: an animal in the same place in every frame "
                  "is that body. Set `rodent` true only for a different, live animal; if the body "
                  "is the only animal, `subject` is `nothing` (or whatever else moved). ")
+    if cam and time.time() - cam.switch_at < 60:
+        known += ("The camera switched between night vision (grey) and day vision (colour) within the last "
+                  "minute, so these frames may differ in colour and brightness. Something that only now shows "
+                  "its colour was there all along. ")
+    # measured: a brown lump of bait on a cage trap's tray was reported as "a small brown mouse"
+    known += ("Bait is not an animal: a lump, pellet, nut or smear lying on or inside a trap, in the same "
+              "place in every frame, is bait however brown or furry it looks. Report a rodent only where you "
+              "can make out an animal's shape (body with a head, ears or tail) or it is in a different place "
+              "or pose from one frame to the next. ")
     return ask(frames, (trap_text(cam.id) if cam else "") + known + VISION_PROMPT, VERDICT_SCHEMA)
 
 
@@ -2057,7 +2066,8 @@ async def motion(cam):
                         glob_at = now
                     if changed > 0.15 * n:
                         cam.switch_at = now
-                    hit = m["min"] <= changed <= m["max"] * n
+                    # for ten seconds after a night/day switch the exposure is still settling
+                    hit = m["min"] <= changed <= m["max"] * n and now - cam.switch_at > 10
                     streak = streak + 1 if hit else 0
                     if hit:
                         last_hit = now
