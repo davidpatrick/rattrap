@@ -1170,7 +1170,9 @@ TRAP_PROMPT = (
     "the second frame that changed most. Compare the traps closely. `caught_rodent`: a rat or "
     "mouse is held in or under a trap, shut inside a cage trap, or lying still with its head or "
     "body at a trap. That includes a trap the animal has dragged out of place, and an animal "
-    "partly outside the frame. `trap_sprung_empty`: a snap trap has fired (its bar or jaw is "
+    "partly outside the frame. A trap listed as sprung has already fired and cannot catch "
+    "anything until it is reset, so something lying by it is not a catch unless a trap is "
+    "visibly closed on it. `trap_sprung_empty`: a snap trap has fired (its bar or jaw is "
     "closed, or the trap has jumped, flipped or been thrown out of place, often knocking its "
     "neighbours) or a cage door has closed, with no animal held or lying at it. `bait_changed`: "
     "bait is gone or moved. `trap_moved`: a trap has shifted or tipped without firing. "
@@ -1570,6 +1572,22 @@ def trap_review(cam, loop, changed, heard=False):
             if v2["change"] != "caught_rodent":
                 log(f"{cam.id}: possible catch not confirmed 20 s later ({v2['change']})")
                 v = v2
+            else:
+                # Has it been lying there all along? Measured: a clump of debris beside a sprung trap,
+                # unchanged for days, was called a catch when the midday sun moved across it.
+                old = [f for f in (frame_at(cam.id, time.time() - h * 3600) for h in (24, 6, 1)) if f]
+                if old:
+                    old = [jpeg_filter(f, f"scale={FW}:-2") for f in old[-2:]]
+                    v3 = ask(old + [after], trap_text(cam.id) + f"The first {len(old)} image(s) show this view "
+                             "hours ago; the last shows it now, where an animal caught at a trap has just been "
+                             "reported. Find the thing in the last image that could be that animal. `already_there`: "
+                             "is the same thing, in the same place, in the earlier image(s) too? Ignore differences "
+                             "of light, shadow and colour. `what`: what it is, in a few words.",
+                             {"type": "object", "properties": {"already_there": {"type": "boolean"}, "what": {"type": "string"}},
+                              "required": ["already_there", "what"], "additionalProperties": False})
+                    if v3["already_there"]:
+                        log(f"{cam.id}: possible catch dismissed: it was already there hours ago ({v3['what'][:80]})")
+                        v = dict(v, change="no_change", description="Nothing new: " + v3["what"][:120])
     except Exception as e:
         log(f"{cam.id}: trap check failed: {str(e)[:200]}")
         return

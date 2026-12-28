@@ -213,6 +213,10 @@ What the first real nights taught the trap watch:
   a catch whatever the model says.
 - After a catch is reported the model is told so, and the body lying in view
   stops triggering new checks.
+- Before a catch is announced the model is shown the same view from hours
+  earlier: if the "animal" was already lying there, it is not a catch. (A clump
+  of debris beside a sprung trap, unchanged for days, was announced as one when
+  the midday sun crossed it.)
 
 A car door is as loud as a trap, so loudness alone is not the test: the bang
 must also be sharp. A door is a low thump (measured sharpness 0.00-0.05 on 28
