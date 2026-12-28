@@ -1127,6 +1127,68 @@ def ask(frames, prompt, schema, model=None, effort=None):
     return json.loads(next(b.text for b in r.content if b.type == "text"))
 
 
+CORRECTIONS = os.path.join(APP, "corrections.json")   # verdicts the owner has put right
+
+
+def lessons(cam_id):
+    """What the owner has corrected in this view, in words for the vision model."""
+    got = [c for c in load_json(CORRECTIONS, []) if c["cam"] == cam_id and c.get("note")][-6:]
+    if not got:
+        return ""
+    return ("The owner of these cameras has put right earlier mistakes in this view; do not repeat them. "
+            + " ".join(f'({i + 1}) Reported as "{c["was"][:110]}" but really: {c["note"][:110]}.'
+                       for i, c in enumerate(got)) + " ")
+
+
+def reviewable():
+    """Recent verdicts an admin might want to put right: what was flagged in the last week,
+    then what the checks passed over in the last day."""
+    now = time.time()
+    out = []
+    for e in reversed(events):
+        ai = e.get("ai")
+        if not ai or e.get("kind") == "sound" or e["t0"] < now - 7 * 86400:
+            continue
+        flag = bool(e.get("rat") or e.get("caught") or e.get("kind") == "trap" or ai.get("corrected"))
+        if not flag and e["t0"] < now - 86400:
+            continue
+        if sum(1 for x in out if x["flag"] == flag) >= 30:
+            continue
+        out.append({"id": e["id"], "cam": e["cam"], "t": e["t0"], "kind": e.get("kind", "motion"), "flag": flag,
+                    "subject": ai.get("subject"), "conf": ai.get("conf"), "desc": ai.get("desc", ""),
+                    "rat": bool(e.get("rat")), "caught": bool(e.get("caught")), "corrected": bool(ai.get("corrected"))})
+    return out
+
+
+def correct(e, to, note):
+    """Put one verdict right, everywhere it counts, and keep the lesson for the model."""
+    ai = e.get("ai") or {}
+    was = f"{ai.get('subject', 'nothing')}: {ai.get('desc', '')}"[:200]
+    cam = next((c for c in cams if c.id == e["cam"]), None)
+    if to == "nothing":
+        e.pop("rat", None)
+        e.pop("caught", None)
+        e["ai"] = {"subject": "no_change" if e.get("kind") == "trap" else "nothing", "rodent": False, "conf": "high",
+                   "desc": ("Corrected: " + (note or "not a rodent"))[:160], "corrected": True,
+                   **({"trap": ai["trap"]} if ai.get("trap") else {})}
+        with arch_lock:
+            arch = [x for x in load_json(SIGHTINGS, []) if x["id"] != e["id"]]
+            save_json(SIGHTINGS, arch)
+        if cam:      # a catch that was not one must not leave the camera thinking a body is in view
+            cam.caught_at = max([x["t0"] for x in arch if x.get("caught") and x["cam"] == cam.id
+                                 and "cleared" not in x] or [0.0])
+    else:
+        e["rat"] = True
+        e["ai"] = {"subject": "rodent", "rodent": True, "conf": "high", "n": 1, "animal": "rodent", "act": "passing",
+                   "trap": None, "desc": ("Corrected: " + (note or "a rodent the check missed"))[:160], "corrected": True}
+        archive(e)
+    log_ = load_json(CORRECTIONS, [])
+    log_.append({"t": round(time.time(), 1), "cam": e["cam"], "event": e["id"], "was": was, "to": to, "note": note})
+    save_json(CORRECTIONS, log_[-200:])
+    log(f"{e['cam']}: corrected by admin: \"{was[:70]}\" -> {to}" + (f" ({note[:60]})" if note else ""))
+    build_intel()
+
+
 def classify(frames, cam=None):
     """Ask the vision model whether a rodent is in view."""
     known = ""
@@ -1146,7 +1208,7 @@ def classify(frames, cam=None):
               "place in every frame, is bait however brown or furry it looks. Report a rodent only where you "
               "can make out an animal's shape (body with a head, ears or tail) or it is in a different place "
               "or pose from one frame to the next. ")
-    return ask(frames, (trap_text(cam.id) if cam else "") + known + VISION_PROMPT, VERDICT_SCHEMA)
+    return ask(frames, (trap_text(cam.id) + lessons(cam.id) if cam else "") + known + VISION_PROMPT, VERDICT_SCHEMA)
 
 
 # ---------------------------------------------------------------- trap watch
@@ -1189,7 +1251,7 @@ TRAP_TITLES = {"caught_rodent": "\u2620 CAUGHT on {}", "trap_sprung_empty": "Tra
 
 def trap_context(cam, now, heard):
     """What earlier checks and the microphone already know, in words for the vision model."""
-    ctx = ""
+    ctx = lessons(cam.id)
     if heard:
         ctx += TRAP_HEARD
     elif now - cam.heard_at < 1800:
@@ -2557,7 +2619,8 @@ def admin_ok(head):
 def admin_state():
     usage_roll()
     tests = load_json(os.path.join(APP, "vision-usage-tests.json"), {})
-    return {"traps": traps(), "cams": [{"id": c.id, "label": c.label, "online": c.online,
+    return {"review": reviewable() if vision_client else [], "lessons": len(load_json(CORRECTIONS, [])),
+            "traps": traps(), "cams": [{"id": c.id, "label": c.label, "online": c.online,
                                         "servicing": bool(c.service_t0), "caught": bool(c.caught_at)} for c in cams],
             "spend": {"day": usage["day"], "usd": usage["usd"], "checks": usage["checks"],
                       "limit": max(VISION.get("max_usd_per_day", 1.0), (VISION.get("boost") or {}).get("usd", 0)
@@ -2675,6 +2738,16 @@ async def admin(path, head, body, loop):
             return 200, await loop.run_in_executor(None, product_lookup, str(req.get("url", "")).strip())
         except Exception as e:
             return 502, {"error": str(e)[:200]}
+    if path == "/_admin/correct":
+        if not vision_client:
+            return 400, {"error": "corrections teach the AI, so they need an AI key: set one under Settings"}
+        e = next((e for e in events if e["id"] == req.get("id")), None)
+        if e is None or req.get("to") not in ("nothing", "rodent"):
+            return 404, {"error": "no such event"}
+        note = re.sub(r"[\x00-\x1f]", " ", str(req.get("note") or "")).strip()[:160]
+        await loop.run_in_executor(None, correct, e, req["to"], note)
+        save_events()
+        return 200, admin_state()
     if path == "/_admin/trap":
         data = load_json(TRAPS, {"traps": []})
         t = next((t for t in data["traps"] if t["id"] == req.get("id")), None)
